@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net/url"
 	"os"
 	"testing"
 
@@ -199,6 +200,36 @@ func TestOpenKeeper(t *testing.T) {
 				t.Errorf("%s: got error during close: %v", test.URL, err)
 			}
 		}
+	}
+}
+
+func TestOptionsAreCopied(t *testing.T) {
+	const keyID = "https://mykeyvault.vault.azure.net/keys/mykey"
+
+	// The opener's options don't change when a URL sets the algorithm.
+	opener := &URLOpener{ClientMaker: dummyClientMaker}
+	u, err := url.Parse("azurekeyvault://mykeyvault.vault.azure.net/keys/mykey?algorithm=RSA1_5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, err := opener.OpenKeeperURL(context.Background(), u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keeper.Close() }()
+	if got := opener.Options.Algorithm; got != "" {
+		t.Errorf("opener.Options.Algorithm changed to %q, want it unset", got)
+	}
+
+	// The keeper doesn't change when the caller changes its options.
+	opts := &KeeperOptions{Algorithm: azkeys.EncryptionAlgorithmRSAOAEP}
+	k, err := openKeeper(dummyClientMaker, keyID, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.Algorithm = azkeys.EncryptionAlgorithmRSA15
+	if got, want := k.options.Algorithm, azkeys.EncryptionAlgorithmRSAOAEP; got != want {
+		t.Errorf("keeper algorithm changed to %q, want %q", got, want)
 	}
 }
 
