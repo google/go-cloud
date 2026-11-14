@@ -17,6 +17,7 @@ package etcdvar
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,5 +211,63 @@ func TestOpenVariable(t *testing.T) {
 				t.Errorf("%s: got snapshot value\n%v\n  want\n%v", test.URL, snapshot.Value, test.Want)
 			}
 		})
+	}
+}
+
+// countingKV counts the Get calls made through it.
+type countingKV struct {
+	clientv3.KV
+	gets atomic.Int64
+}
+
+func (kv *countingKV) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
+	kv.gets.Add(1)
+	return kv.KV.Get(ctx, key, opts...)
+}
+
+func TestWatchWaitsForChanges(t *testing.T) {
+	if !setup.HasDockerTestEnvironment() {
+		t.Skip("Skipping etcd tests since the etcd server is not available")
+	}
+	ctx := context.Background()
+	cli, err := clientv3.NewFromURL("http://localhost:2379")
+	if err != nil {
+		t.Fatalf("No local etcd server running: %v; see runtimevar/etcdvar/localetcd.sh", err)
+	}
+	defer func() { _ = cli.Close() }()
+	const name = "watch-waits-for-changes"
+	if _, err := cli.Put(ctx, name, "v1"); err != nil {
+		t.Fatal(err)
+	}
+	kv := &countingKV{KV: cli.KV}
+	cli.KV = kv
+
+	v, err := OpenVariable(cli, name, runtimevar.StringDecoder, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = v.Close() }()
+	if _, err := v.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// The value doesn't change, so there should be no more Gets.
+	time.Sleep(500 * time.Millisecond)
+	if got := kv.gets.Load(); got > 1 {
+		t.Errorf("got %d Gets while the value didn't change, want 1", got)
+	}
+
+	// A change is seen through the watch.
+	if _, err := cli.Put(ctx, name, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	snap, err := v.Watch(wctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Value != "v2" {
+		t.Errorf("got %v, want v2", snap.Value)
 	}
 }

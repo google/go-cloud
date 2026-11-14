@@ -254,17 +254,16 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 
 	var watchCh clientv3.WatchChan
 	for {
-		if watchCh == nil {
-			ctxWithTimeout, cancel := context.WithTimeout(ctx, timeout)
-			watchCh = cli.Watch(ctxWithTimeout, name)
-			cancel()
-		}
-
 		ctxWithTimeout, cancel := context.WithTimeout(ctx, timeout)
 		resp, err := cli.Get(ctxWithTimeout, name)
 		cancel()
 		if err != nil {
 			cur = w.updateState(&state{err: err}, cur)
+			// Retry the Get, since the value may never change.
+			if ctx.Err() != nil {
+				return
+			}
+			continue
 		} else if len(resp.Kvs) == 0 {
 			cur = w.updateState(&state{err: errNotExist}, cur)
 		} else if len(resp.Kvs) > 1 {
@@ -279,6 +278,13 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 					cur = w.updateState(&state{val: val, raw: resp, updateTime: time.Now(), version: kv.Version}, cur)
 				}
 			}
+		}
+
+		if watchCh == nil {
+			// Watch blocks until etcd is reachable, so only start it after a
+			// successful Get, and start it from the next revision so that no
+			// change is missed. It stops when ctx is canceled.
+			watchCh = cli.Watch(ctx, name, clientv3.WithRev(resp.Header.Revision+1))
 		}
 
 		// Value hasn't changed. Wait for change events.
