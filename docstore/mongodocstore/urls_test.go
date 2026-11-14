@@ -120,3 +120,25 @@ func TestDefaultDialerOpenCollectionURL(t *testing.T) {
 		})
 	}
 }
+
+func TestURLOpenerOptions(t *testing.T) {
+	client, err := Dial(context.Background(), "mongodb://localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opener := &URLOpener{Client: client, Options: Options{RevisionField: "rev"}}
+	for _, s := range []string{"mongo://mydb/c1?revision_field=other", "mongo://mydb/c2"} {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := opener.OpenCollectionURL(context.Background(), u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = c.Close() }()
+		if got := opener.Options.RevisionField; got != "rev" {
+			t.Errorf("%s: opener.Options.RevisionField changed to %q, want %q", s, got, "rev")
+		}
+	}
+}

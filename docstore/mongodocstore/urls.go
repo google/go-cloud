@@ -95,7 +95,10 @@ func (o *URLOpener) OpenCollectionURL(ctx context.Context, u *url.URL) (*docstor
 	q := u.Query()
 	idField := q.Get("id_field")
 	q.Del("id_field")
-	o.Options.RevisionField = q.Get("revision_field")
+	opts := o.Options
+	if revisionField := q.Get("revision_field"); revisionField != "" {
+		opts.RevisionField = revisionField
+	}
 	q.Del("revision_field")
 
 	for param := range q {
@@ -110,5 +113,5 @@ func (o *URLOpener) OpenCollectionURL(ctx context.Context, u *url.URL) (*docstor
 	if collName == "" {
 		return nil, fmt.Errorf("open collection %s: URL must have a non-empty Path (collection name)", u)
 	}
-	return OpenCollection(o.Client.Database(dbName).Collection(collName), idField, &o.Options)
+	return OpenCollection(o.Client.Database(dbName).Collection(collName), idField, &opts)
 }
