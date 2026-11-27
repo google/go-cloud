@@ -824,7 +824,7 @@ func (f *fakeSQS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if size > 1024*1024 {
 		w.WriteHeader(http.StatusBadRequest)
-		fmt.Fprintf(w, `{"__type":"com.amazonaws.sqs#BatchRequestTooLong","message":"Batch requests cannot be longer than 1048576 bytes. You have sent %d bytes."}`, size)
+		_, _ = fmt.Fprintf(w, `{"__type":"com.amazonaws.sqs#BatchRequestTooLong","message":"Batch requests cannot be longer than 1048576 bytes. You have sent %d bytes."}`, size)
 		return
 	}
 	f.requests = append(f.requests, len(req.Entries))
