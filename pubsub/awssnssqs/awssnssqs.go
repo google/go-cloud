@@ -585,44 +585,23 @@ func reviseSqsEntryAttributes(dm *driver.Message, entry *sqstypes.SendMessageBat
 // SendMessageBatch request.
 const sqsMaxBatchBytes = 1024 * 1024
 
-// sqsMessageSize returns the size of dm as SQS counts it: the body as sent,
-// plus the name, type and value of each message attribute.
-func sqsMessageSize(dm *driver.Message, opt BodyBase64Encoding) int {
-	n := len(dm.Body)
-	if opt.wantEncode(dm.Body) {
-		n = base64.StdEncoding.EncodedLen(len(dm.Body))
-		n += len(base64EncodedKey) + len(*stringDataType) + len("true")
-	}
-	for k, v := range encodeMetadata(dm.Metadata) {
-		n += len(k) + len(*stringDataType) + len(v)
+// sqsEntrySize returns the size of e as SQS counts it toward
+// sqsMaxBatchBytes: the body, plus the name, type and value of each message
+// attribute.
+//
+// With BodyBase64Encoding set to Never, a body that is not valid UTF-8 is
+// counted by its raw length, which can be a little less than what SQS counts.
+func sqsEntrySize(e *sqstypes.SendMessageBatchRequestEntry) int {
+	n := len(aws.ToString(e.MessageBody))
+	for k, v := range e.MessageAttributes {
+		n += len(k) + len(aws.ToString(v.DataType)) + len(aws.ToString(v.StringValue)) + len(v.BinaryValue)
 	}
 	return n
 }
 
 // SendBatch implements driver.Topic.SendBatch.
 func (t *sqsTopic) SendBatch(ctx context.Context, dms []*driver.Message) error {
-	// SQS rejects a request whose messages add up to more than
-	// sqsMaxBatchBytes, even if each message is small enough on its own.
-	// Send the messages in as many requests as needed.
-	start, size := 0, 0
-	for i, dm := range dms {
-		n := sqsMessageSize(dm, t.opts.BodyBase64Encoding)
-		if i > start && size+n > sqsMaxBatchBytes {
-			if err := t.sendBatch(ctx, dms[start:i]); err != nil {
-				return err
-			}
-			start, size = i, 0
-		}
-		size += n
-	}
-	return t.sendBatch(ctx, dms[start:])
-}
-
-// sendBatch sends dms in one SendMessageBatch request.
-func (t *sqsTopic) sendBatch(ctx context.Context, dms []*driver.Message) error {
-	req := &sqs.SendMessageBatchInput{
-		QueueUrl: aws.String(t.qURL),
-	}
+	entries := make([]sqstypes.SendMessageBatchRequestEntry, 0, len(dms))
 	for _, dm := range dms {
 		attrs := map[string]sqstypes.MessageAttributeValue{}
 		for k, v := range encodeMetadata(dm.Metadata) {
@@ -642,7 +621,7 @@ func (t *sqsTopic) sendBatch(ctx context.Context, dms []*driver.Message) error {
 			attrs = nil
 		}
 		entry := &sqstypes.SendMessageBatchRequestEntry{
-			Id:                aws.String(strconv.Itoa(len(req.Entries))),
+			Id:                aws.String(strconv.Itoa(len(entries))),
 			MessageAttributes: attrs,
 			MessageBody:       aws.String(body),
 		}
@@ -659,7 +638,34 @@ func (t *sqsTopic) sendBatch(ctx context.Context, dms []*driver.Message) error {
 				return err
 			}
 		}
-		req.Entries = append(req.Entries, *entry)
+		entries = append(entries, *entry)
+	}
+
+	// SQS rejects a request whose messages add up to more than
+	// sqsMaxBatchBytes, even if each message is small enough on its own, so
+	// send the entries in as many requests as needed. If a later request
+	// fails, the error is returned for all of dms, including the ones that
+	// were already sent.
+	start, size := 0, 0
+	for i := range entries {
+		n := sqsEntrySize(&entries[i])
+		if i > start && size+n > sqsMaxBatchBytes {
+			if err := t.sendBatch(ctx, dms[start:i], entries[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += n
+	}
+	return t.sendBatch(ctx, dms[start:], entries[start:])
+}
+
+// sendBatch sends entries in one SendMessageBatch request. entries[i] is the
+// entry for dms[i].
+func (t *sqsTopic) sendBatch(ctx context.Context, dms []*driver.Message, entries []sqstypes.SendMessageBatchRequestEntry) error {
+	req := &sqs.SendMessageBatchInput{
+		QueueUrl: aws.String(t.qURL),
+		Entries:  entries,
 	}
 	resp, err := t.client.SendMessageBatch(ctx, req)
 	if err != nil {

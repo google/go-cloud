@@ -23,6 +23,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -798,8 +799,8 @@ func TestExtractBody(t *testing.T) {
 // fakeSQS serves SendMessageBatch and, like SQS, rejects a request whose
 // messages add up to more than 1 MiB.
 type fakeSQS struct {
-	requests []int // number of messages in each accepted request
-	sent     []string
+	requests []int    // number of messages in each accepted request
+	sent     []string // value of the "k" attribute of each message sent
 }
 
 func (f *fakeSQS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -830,22 +831,34 @@ func (f *fakeSQS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests = append(f.requests, len(req.Entries))
 	var ok []map[string]string
 	for _, e := range req.Entries {
-		f.sent = append(f.sent, e.Id)
-		ok = append(ok, map[string]string{"Id": e.Id, "MessageId": "m" + e.Id})
+		f.sent = append(f.sent, e.MessageAttributes["k"].StringValue)
+		ok = append(ok, map[string]string{"Id": e.Id, "MessageId": "m" + e.MessageAttributes["k"].StringValue})
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"Successful": ok})
 }
 
 func TestSQSSendBatchSplitsLargeBatch(t *testing.T) {
+	// Each message below has one attribute, "k" with a one digit value, which
+	// SQS counts as 8 bytes.
+	const attrSize = 8
 	for _, tc := range []struct {
 		name string
+		n    int
 		body []byte
 		enc  BodyBase64Encoding
+		// If set, BeforeSend replaces the body with this.
+		beforeSendBody string
+		want           []int // number of messages in each request
 	}{
-		{"text", bytes.Repeat([]byte("a"), 200*1024), NonUTF8Only},
+		{name: "text", n: 10, body: bytes.Repeat([]byte("a"), 200*1024), enc: NonUTF8Only, want: []int{5, 5}},
 		// Binary bodies are sent base64 encoded, which makes them larger.
-		{"binary", bytes.Repeat([]byte{0xff}, 150*1024), NonUTF8Only},
-		{"always base64", bytes.Repeat([]byte("a"), 150*1024), Always},
+		{name: "binary", n: 10, body: bytes.Repeat([]byte{0xff}, 150*1024), enc: NonUTF8Only, want: []int{5, 5}},
+		{name: "always base64", n: 10, body: bytes.Repeat([]byte("a"), 150*1024), enc: Always, want: []int{5, 5}},
+		{name: "exactly 1 MiB", n: 4, body: bytes.Repeat([]byte("a"), 256*1024-attrSize), enc: NonUTF8Only, want: []int{4}},
+		{name: "1 byte over 1 MiB", n: 4, body: bytes.Repeat([]byte("a"), 256*1024-attrSize+1), enc: NonUTF8Only, want: []int{3, 1}},
+		// The size is taken from what is actually sent, after BeforeSend.
+		{name: "body grown in BeforeSend", n: 10, body: []byte("a"), enc: NonUTF8Only, beforeSendBody: strings.Repeat("a", 200*1024), want: []int{5, 5}},
+		{name: "small", n: 10, body: []byte("a"), enc: NonUTF8Only, want: []int{10}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := &fakeSQS{}
@@ -859,18 +872,42 @@ func TestSQSSendBatchSplitsLargeBatch(t *testing.T) {
 			})
 			topic := openSQSTopic(context.Background(), client, srv.URL+"/q", &TopicOptions{BodyBase64Encoding: tc.enc})
 			var dms []*driver.Message
-			for i := 0; i < 10; i++ {
-				dms = append(dms, &driver.Message{Body: tc.body, Metadata: map[string]string{"k": "v"}})
+			gotIDs := make([]string, tc.n)
+			for i := 0; i < tc.n; i++ {
+				dm := &driver.Message{Body: tc.body, Metadata: map[string]string{"k": strconv.Itoa(i)}}
+				if tc.beforeSendBody != "" {
+					dm.BeforeSend = func(as func(any) bool) error {
+						var e *sqstypes.SendMessageBatchRequestEntry
+						if !as(&e) {
+							return errors.New("As failed")
+						}
+						e.MessageBody = aws.String(tc.beforeSendBody)
+						return nil
+					}
+				}
+				dm.AfterSend = func(as func(any) bool) error {
+					var r sqstypes.SendMessageBatchResultEntry
+					if !as(&r) {
+						return errors.New("As failed")
+					}
+					gotIDs[i] = aws.ToString(r.MessageId)
+					return nil
+				}
+				dms = append(dms, dm)
 			}
-			// Each message is well under the limit, but the 10 together are not.
 			if err := topic.SendBatch(context.Background(), dms); err != nil {
 				t.Fatal(err)
 			}
-			if len(fake.sent) != len(dms) {
-				t.Errorf("sent %d messages, want %d", len(fake.sent), len(dms))
+			if diff := cmp.Diff(tc.want, fake.requests); diff != "" {
+				t.Errorf("messages per request (-want +got):\n%s", diff)
 			}
-			if len(fake.requests) < 2 {
-				t.Errorf("got %d requests, want at least 2", len(fake.requests))
+			for i := 0; i < tc.n; i++ {
+				if i >= len(fake.sent) || fake.sent[i] != strconv.Itoa(i) {
+					t.Fatalf("messages sent in order %v, want 0 to %d", fake.sent, tc.n-1)
+				}
+				if want := "m" + strconv.Itoa(i); gotIDs[i] != want {
+					t.Errorf("AfterSend for message %d got MessageId %q, want %q", i, gotIDs[i], want)
+				}
 			}
 		})
 	}
