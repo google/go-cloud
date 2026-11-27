@@ -408,6 +408,16 @@ func TestDownloaderAtThroughPrefixedAndSingleKeyBuckets(t *testing.T) {
 		t.Errorf("SingleKeyBucket: DownloadAt called %v with key %q, want true with %q", b2.downloadedAt, b2.gotKey, "only")
 	}
 
+	b4 := &downloaderAtBucket{}
+	bucket4 := PrefixedBucket(PrefixedBucket(NewBucket(b4), "a/"), "b/")
+	defer closeWithErrorCheck(t, bucket4)
+	if err := bucket4.Download(ctx, "key", &memWriterAt{}, parallel); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if !b4.downloadedAt || b4.gotKey != "a/b/key" {
+		t.Errorf("nested PrefixedBucket: DownloadAt called %v with key %q, want true with %q", b4.downloadedAt, b4.gotKey, "a/b/key")
+	}
+
 	// A wrapper must not claim DownloaderAt when its base doesn't have it.
 	b3 := &loaderBucket{}
 	bucket3 := PrefixedBucket(NewBucket(b3), "dir/")
