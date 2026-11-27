@@ -121,7 +121,8 @@ func (o *URLOpener) OpenVariableURL(ctx context.Context, u *url.URL) (*runtimeva
 // Options sets options.
 type Options struct {
 	// Timeout controls the timeout on RPCs to etcd; timeouts will result in
-	// errors being returned from Watch. Defaults to 30 seconds.
+	// errors being returned from Watch. The variable is also read again after
+	// this long without a change, so that errors are reported. Defaults to 30 seconds.
 	Timeout time.Duration
 }
 
@@ -245,6 +246,12 @@ func equivalentError(err1, err2 error) bool {
 	return code1 != codes.OK && code1 == code2
 }
 
+// Bounds for the delay between Gets that fail.
+const (
+	minRetryDelay = 100 * time.Millisecond
+	maxRetryDelay = 5 * time.Second
+)
+
 // watch is run by a background goroutine.
 // It watches file using cli.Watch, and writes new states to w.ch.
 // It exits when ctx is canceled, and closes w.ch.
@@ -253,18 +260,24 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 	defer close(w.ch)
 
 	var watchCh clientv3.WatchChan
+	retryDelay := minRetryDelay
 	for {
 		ctxWithTimeout, cancel := context.WithTimeout(ctx, timeout)
 		resp, err := cli.Get(ctxWithTimeout, name)
 		cancel()
 		if err != nil {
 			cur = w.updateState(&state{err: err}, cur)
-			// Retry the Get, since the value may never change.
-			if ctx.Err() != nil {
+			// Retry the Get after a delay, since the value may never change.
+			select {
+			case <-ctx.Done():
 				return
+			case <-time.After(retryDelay):
 			}
+			retryDelay = min(2*retryDelay, maxRetryDelay)
 			continue
-		} else if len(resp.Kvs) == 0 {
+		}
+		retryDelay = minRetryDelay
+		if len(resp.Kvs) == 0 {
 			cur = w.updateState(&state{err: errNotExist}, cur)
 		} else if len(resp.Kvs) > 1 {
 			cur = w.updateState(&state{err: fmt.Errorf("%q has multiple values", name)}, cur)
@@ -287,7 +300,8 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 			watchCh = cli.Watch(ctx, name, clientv3.WithRev(resp.Header.Revision+1))
 		}
 
-		// Value hasn't changed. Wait for change events.
+		// Value hasn't changed. Wait for change events, and Get again after
+		// timeout so that errors such as etcd being down are still reported.
 		select {
 		case <-ctx.Done():
 			return
@@ -296,6 +310,7 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 				// watchCh has closed; retry in next loop iteration.
 				watchCh = nil
 			}
+		case <-time.After(timeout):
 		}
 	}
 }

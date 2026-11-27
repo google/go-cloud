@@ -214,14 +214,18 @@ func TestOpenVariable(t *testing.T) {
 	}
 }
 
-// countingKV counts the Get calls made through it.
+// countingKV counts the Get calls made through it, and fails them with err if set.
 type countingKV struct {
 	clientv3.KV
+	err  error
 	gets atomic.Int64
 }
 
 func (kv *countingKV) Get(ctx context.Context, key string, opts ...clientv3.OpOption) (*clientv3.GetResponse, error) {
 	kv.gets.Add(1)
+	if kv.err != nil {
+		return nil, kv.err
+	}
 	return kv.KV.Get(ctx, key, opts...)
 }
 
@@ -269,5 +273,34 @@ func TestWatchWaitsForChanges(t *testing.T) {
 	}
 	if snap.Value != "v2" {
 		t.Errorf("got %v, want v2", snap.Value)
+	}
+}
+
+func TestWatchWaitsBeforeRetryingFailedGet(t *testing.T) {
+	cli, err := clientv3.NewFromURL("http://no.server.here:999")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cli.Close() }()
+	kv := &countingKV{KV: cli.KV, err: rpctypes.ErrPermissionDenied}
+	cli.KV = kv
+
+	v, err := OpenVariable(cli, "variable-name", runtimevar.StringDecoder, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if _, err := v.Watch(ctx); !errors.Is(err, rpctypes.ErrPermissionDenied) {
+		t.Fatalf("got %v, want %v", err, rpctypes.ErrPermissionDenied)
+	}
+
+	// Gets that fail at once are retried after a delay, not in a busy loop.
+	time.Sleep(500 * time.Millisecond)
+	if err := v.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := kv.gets.Load(); got > 5 {
+		t.Errorf("got %d Gets in 500ms, want at most 5", got)
 	}
 }
