@@ -581,8 +581,45 @@ func reviseSqsEntryAttributes(dm *driver.Message, entry *sqstypes.SendMessageBat
 	}
 }
 
+// sqsMaxBatchBytes is the largest total size of the messages in one
+// SendMessageBatch request.
+const sqsMaxBatchBytes = 1024 * 1024
+
+// sqsMessageSize returns the size of dm as SQS counts it: the body as sent,
+// plus the name, type and value of each message attribute.
+func sqsMessageSize(dm *driver.Message, opt BodyBase64Encoding) int {
+	n := len(dm.Body)
+	if opt.wantEncode(dm.Body) {
+		n = base64.StdEncoding.EncodedLen(len(dm.Body))
+		n += len(base64EncodedKey) + len(*stringDataType) + len("true")
+	}
+	for k, v := range encodeMetadata(dm.Metadata) {
+		n += len(k) + len(*stringDataType) + len(v)
+	}
+	return n
+}
+
 // SendBatch implements driver.Topic.SendBatch.
 func (t *sqsTopic) SendBatch(ctx context.Context, dms []*driver.Message) error {
+	// SQS rejects a request whose messages add up to more than
+	// sqsMaxBatchBytes, even if each message is small enough on its own.
+	// Send the messages in as many requests as needed.
+	start, size := 0, 0
+	for i, dm := range dms {
+		n := sqsMessageSize(dm, t.opts.BodyBase64Encoding)
+		if i > start && size+n > sqsMaxBatchBytes {
+			if err := t.sendBatch(ctx, dms[start:i]); err != nil {
+				return err
+			}
+			start, size = i, 0
+		}
+		size += n
+	}
+	return t.sendBatch(ctx, dms[start:])
+}
+
+// sendBatch sends dms in one SendMessageBatch request.
+func (t *sqsTopic) sendBatch(ctx context.Context, dms []*driver.Message) error {
 	req := &sqs.SendMessageBatchInput{
 		QueueUrl: aws.String(t.qURL),
 	}

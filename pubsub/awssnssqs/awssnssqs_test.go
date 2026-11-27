@@ -15,11 +15,14 @@
 package awssnssqs
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -787,6 +790,87 @@ func TestExtractBody(t *testing.T) {
 			}
 			if diff := cmp.Diff(gotAttrs, tc.wantAttrs); diff != "" {
 				t.Errorf("attributes: -got, +want: %s", diff)
+			}
+		})
+	}
+}
+
+// fakeSQS serves SendMessageBatch and, like SQS, rejects a request whose
+// messages add up to more than 1 MiB.
+type fakeSQS struct {
+	requests []int // number of messages in each accepted request
+	sent     []string
+}
+
+func (f *fakeSQS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Entries []struct {
+			Id                string
+			MessageBody       string
+			MessageAttributes map[string]struct{ DataType, StringValue string }
+		}
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+	size := 0
+	for _, e := range req.Entries {
+		size += len(e.MessageBody)
+		for k, v := range e.MessageAttributes {
+			size += len(k) + len(v.DataType) + len(v.StringValue)
+		}
+	}
+	if size > 1024*1024 {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprintf(w, `{"__type":"com.amazonaws.sqs#BatchRequestTooLong","message":"Batch requests cannot be longer than 1048576 bytes. You have sent %d bytes."}`, size)
+		return
+	}
+	f.requests = append(f.requests, len(req.Entries))
+	var ok []map[string]string
+	for _, e := range req.Entries {
+		f.sent = append(f.sent, e.Id)
+		ok = append(ok, map[string]string{"Id": e.Id, "MessageId": "m" + e.Id})
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"Successful": ok})
+}
+
+func TestSQSSendBatchSplitsLargeBatch(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body []byte
+		enc  BodyBase64Encoding
+	}{
+		{"text", bytes.Repeat([]byte("a"), 200*1024), NonUTF8Only},
+		// Binary bodies are sent base64 encoded, which makes them larger.
+		{"binary", bytes.Repeat([]byte{0xff}, 150*1024), NonUTF8Only},
+		{"always base64", bytes.Repeat([]byte("a"), 150*1024), Always},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := &fakeSQS{}
+			srv := httptest.NewServer(fake)
+			defer srv.Close()
+			client := sqs.New(sqs.Options{
+				Region:                           region,
+				BaseEndpoint:                     aws.String(srv.URL),
+				Credentials:                      aws.AnonymousCredentials{},
+				DisableMessageChecksumValidation: true,
+			})
+			topic := openSQSTopic(context.Background(), client, srv.URL+"/q", &TopicOptions{BodyBase64Encoding: tc.enc})
+			var dms []*driver.Message
+			for i := 0; i < 10; i++ {
+				dms = append(dms, &driver.Message{Body: tc.body, Metadata: map[string]string{"k": "v"}})
+			}
+			// Each message is well under the limit, but the 10 together are not.
+			if err := topic.SendBatch(context.Background(), dms); err != nil {
+				t.Fatal(err)
+			}
+			if len(fake.sent) != len(dms) {
+				t.Errorf("sent %d messages, want %d", len(fake.sent), len(dms))
+			}
+			if len(fake.requests) < 2 {
+				t.Errorf("got %d requests, want at least 2", len(fake.requests))
 			}
 		})
 	}
