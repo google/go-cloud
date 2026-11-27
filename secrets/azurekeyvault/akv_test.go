@@ -16,16 +16,22 @@ package azurekeyvault
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azidentity"
 	"github.com/Azure/azure-sdk-for-go/sdk/security/keyvault/azkeys"
+	"github.com/google/go-cmp/cmp"
 	"gocloud.dev/internal/testing/setup"
 	"gocloud.dev/internal/useragent"
 	"gocloud.dev/secrets"
@@ -230,6 +236,68 @@ func TestOptionsAreCopied(t *testing.T) {
 	opts.Algorithm = azkeys.EncryptionAlgorithmRSA15
 	if got, want := k.options.Algorithm, azkeys.EncryptionAlgorithmRSAOAEP; got != want {
 		t.Errorf("keeper algorithm changed to %q, want %q", got, want)
+	}
+}
+
+// fakeCred is a credential that always returns the same token.
+type fakeCred struct{}
+
+func (fakeCred) GetToken(context.Context, policy.TokenRequestOptions) (azcore.AccessToken, error) {
+	return azcore.AccessToken{Token: "t", ExpiresOn: time.Now().Add(time.Hour)}, nil
+}
+
+// algRecorder is a fake Key Vault that records the algorithm of each encrypt
+// request.
+type algRecorder struct {
+	algs []string
+}
+
+func (r *algRecorder) Do(req *http.Request) (*http.Response, error) {
+	resp := &http.Response{Request: req, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"kid":"k","value":"AA"}`))}
+	if req.Header.Get("Authorization") == "" {
+		resp.StatusCode = http.StatusUnauthorized
+		resp.Header.Set("WWW-Authenticate", `Bearer authorization="https://login.microsoftonline.com/tenant", resource="https://vault.azure.net"`)
+		return resp, nil
+	}
+	var body struct{ Alg string }
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	r.algs = append(r.algs, body.Alg)
+	resp.StatusCode = http.StatusOK
+	return resp, nil
+}
+
+func TestURLAlgorithmAppliesToOneKeeper(t *testing.T) {
+	ctx := context.Background()
+	rec := &algRecorder{}
+	opener := &URLOpener{ClientMaker: func(uri string) (*azkeys.Client, error) {
+		return azkeys.NewClient(uri, fakeCred{}, &azkeys.ClientOptions{
+			ClientOptions:                        policy.ClientOptions{Transport: rec},
+			DisableChallengeResourceVerification: true,
+		})
+	}}
+	for _, s := range []string{
+		"azurekeyvault://mykeyvault.vault.azure.net/keys/mykey?algorithm=RSA1_5",
+		"azurekeyvault://mykeyvault.vault.azure.net/keys/mykey",
+	} {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keeper, err := opener.OpenKeeperURL(ctx, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := keeper.Encrypt(ctx, []byte("x")); err != nil {
+			t.Fatal(err)
+		}
+		_ = keeper.Close()
+	}
+	// The second URL has no algorithm, so it gets the default.
+	want := []string{"RSA1_5", "RSA-OAEP-256"}
+	if diff := cmp.Diff(want, rec.algs); diff != "" {
+		t.Errorf("encrypt algorithms (-want +got):\n%s", diff)
 	}
 }
 
