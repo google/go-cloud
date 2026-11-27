@@ -304,3 +304,50 @@ func TestWatchWaitsBeforeRetryingFailedGet(t *testing.T) {
 		t.Errorf("got %d Gets in 500ms, want at most 5", got)
 	}
 }
+
+func TestWatchSeesDeleteAndRecreate(t *testing.T) {
+	if !setup.HasDockerTestEnvironment() {
+		t.Skip("Skipping etcd tests since the etcd server is not available")
+	}
+	ctx := context.Background()
+	cli, err := clientv3.NewFromURL("http://localhost:2379")
+	if err != nil {
+		t.Fatalf("No local etcd server running: %v; see runtimevar/etcdvar/localetcd.sh", err)
+	}
+	defer func() { _ = cli.Close() }()
+	const name = "watch-sees-delete-and-recreate"
+	if _, err := cli.Delete(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Put(ctx, name, "v1"); err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := OpenVariable(cli, name, runtimevar.StringDecoder, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = v.Close() }()
+	if _, err := v.Watch(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// A re-created key starts again at Version 1, the same as before.
+	if _, err := cli.Delete(ctx, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Put(ctx, name, "v2"); err != nil {
+		t.Fatal(err)
+	}
+	wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		snap, err := v.Watch(wctx)
+		if wctx.Err() != nil {
+			t.Fatal("never saw v2")
+		}
+		if err == nil && snap.Value == "v2" {
+			break
+		}
+	}
+}

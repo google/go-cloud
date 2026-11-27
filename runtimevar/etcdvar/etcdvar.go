@@ -159,7 +159,7 @@ type state struct {
 	val        any
 	raw        *clientv3.GetResponse
 	updateTime time.Time
-	version    int64
+	modRev     int64
 	err        error
 }
 
@@ -246,7 +246,7 @@ func equivalentError(err1, err2 error) bool {
 	return code1 != codes.OK && code1 == code2
 }
 
-// Bounds for the delay between Gets that fail.
+// Bounds for the delay before retrying a failed Get or a closed watch.
 const (
 	minRetryDelay = 100 * time.Millisecond
 	maxRetryDelay = 5 * time.Second
@@ -283,20 +283,22 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 			cur = w.updateState(&state{err: fmt.Errorf("%q has multiple values", name)}, cur)
 		} else {
 			kv := resp.Kvs[0]
-			if cur == nil || cur.err != nil || kv.Version != cur.version {
+			// ModRevision changes on every write, including a delete and re-create.
+			if cur == nil || cur.err != nil || kv.ModRevision != cur.modRev {
 				val, err := decoder.Decode(ctx, kv.Value)
 				if err != nil {
 					cur = w.updateState(&state{err: err}, cur)
 				} else {
-					cur = w.updateState(&state{val: val, raw: resp, updateTime: time.Now(), version: kv.Version}, cur)
+					cur = w.updateState(&state{val: val, raw: resp, updateTime: time.Now(), modRev: kv.ModRevision}, cur)
 				}
 			}
 		}
 
 		if watchCh == nil {
-			// Watch blocks until etcd is reachable, so only start it after a
-			// successful Get, and start it from the next revision so that no
-			// change is missed. It stops when ctx is canceled.
+			// Watch blocks until the watch stream is set up, so start it only
+			// after a successful Get, when etcd was just reachable. Start from
+			// the next revision so that no change is missed. It stops when ctx
+			// is canceled.
 			watchCh = cli.Watch(ctx, name, clientv3.WithRev(resp.Header.Revision+1))
 		}
 
@@ -307,8 +309,13 @@ func (w *watcher) watch(ctx context.Context, cli *clientv3.Client, name string, 
 			return
 		case _, ok := <-watchCh:
 			if !ok {
-				// watchCh has closed; retry in next loop iteration.
+				// watchCh has closed; wait, then retry in the next loop iteration.
 				watchCh = nil
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(minRetryDelay):
+				}
 			}
 		case <-time.After(timeout):
 		}
