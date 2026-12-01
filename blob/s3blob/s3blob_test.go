@@ -607,3 +607,28 @@ func TestZeroLengthReadClosesBody(t *testing.T) {
 		t.Errorf("closed %d response bodies, want 1", got)
 	}
 }
+
+func TestURLOpenerDoesNotChangeOptions(t *testing.T) {
+	ctx := context.Background()
+	opener := &URLOpener{Options: Options{UseLegacyList: true}}
+	want := opener.Options
+	for _, s := range []string{
+		"s3://mybucket?region=us-west-1&ssetype=aws:kms&kmskeyid=key1",
+		"s3://mybucket?region=us-west-1&request_checksum_calculation=when_required",
+	} {
+		u, err := url.Parse(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bucket, err := opener.OpenBucketURL(ctx, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bucket.Close(); err != nil {
+			t.Error(err)
+		}
+		if opener.Options != want {
+			t.Errorf("%s: opener.Options changed to %+v, want %+v", s, opener.Options, want)
+		}
+	}
+}

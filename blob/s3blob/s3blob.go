@@ -153,6 +153,8 @@ func toServerSideEncryptionType(value string) (types.ServerSideEncryption, error
 // OpenBucketURL opens a blob.Bucket based on u.
 func (o *URLOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.Bucket, error) {
 	q := u.Query()
+	// Copy the options, so that URL parameters don't change o.
+	bucketOpts := o.Options
 
 	if sseTypeParam := q.Get(sseTypeParamKey); sseTypeParam != "" {
 		q.Del(sseTypeParamKey)
@@ -162,12 +164,12 @@ func (o *URLOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.Bucket
 			return nil, err
 		}
 
-		o.Options.EncryptionType = sseType
+		bucketOpts.EncryptionType = sseType
 	}
 
 	if kmsKeyID := q.Get(kmsKeyIdParamKey); kmsKeyID != "" {
 		q.Del(kmsKeyIdParamKey)
-		o.Options.KMSEncryptionID = kmsKeyID
+		bucketOpts.KMSEncryptionID = kmsKeyID
 	}
 
 	accelerate := false
@@ -217,9 +219,9 @@ func (o *URLOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.Bucket
 	// The S3 upload manager doesn't use the config or options to set the
 	// request checksum calculation. We need to set it explicitly:
 	// https://github.com/aws/aws-sdk-go-v2/pull/3151
-	o.Options.RequestChecksumCalculation = cfg.RequestChecksumCalculation
+	bucketOpts.RequestChecksumCalculation = cfg.RequestChecksumCalculation
 
-	return OpenBucket(ctx, client, u.Host, &o.Options)
+	return OpenBucket(ctx, client, u.Host, &bucketOpts)
 }
 
 // Options sets options for constructing a *blob.Bucket backed by S3.
