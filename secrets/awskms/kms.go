@@ -27,14 +27,20 @@
 //
 // # As
 //
-// awskms exposes the following type for As:
+// awskms exposes the following types for As:
 //   - Error: any error type returned by the service, notably smithy.APIError
+//   - EncryptOptions.BeforeEncrypt: *kms.EncryptInput
+//   - DecryptOptions.BeforeDecrypt: *kms.DecryptInput
+//
+// The EncryptionContext on the input types may be nil, so a callback that
+// adds entries may need to initialize it.
 package awskms // import "gocloud.dev/secrets/awskms"
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
 	"strings"
@@ -48,6 +54,7 @@ import (
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/internal/gcerr"
 	"gocloud.dev/secrets"
+	"gocloud.dev/secrets/driver"
 )
 
 func init() {
@@ -167,11 +174,24 @@ type keeper struct {
 }
 
 // Decrypt decrypts the ciphertext into a plaintext.
-func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
-	result, err := k.client.Decrypt(ctx, &kms.DecryptInput{
+func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.DecryptOptions) ([]byte, error) {
+	input := &kms.DecryptInput{
 		CiphertextBlob:    ciphertext,
-		EncryptionContext: k.opts.EncryptionContext,
-	})
+		EncryptionContext: maps.Clone(k.opts.EncryptionContext),
+	}
+	if opts.BeforeDecrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**kms.DecryptInput); ok {
+				*p = input
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeDecrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	result, err := k.client.Decrypt(ctx, input)
 	if err != nil {
 		return nil, err
 	}
@@ -179,12 +199,25 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
 }
 
 // Encrypt encrypts the plaintext into a ciphertext.
-func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
-	result, err := k.client.Encrypt(ctx, &kms.EncryptInput{
+func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.EncryptOptions) ([]byte, error) {
+	input := &kms.EncryptInput{
 		KeyId:             aws.String(k.keyID),
 		Plaintext:         plaintext,
-		EncryptionContext: k.opts.EncryptionContext,
-	})
+		EncryptionContext: maps.Clone(k.opts.EncryptionContext),
+	}
+	if opts.BeforeEncrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**kms.EncryptInput); ok {
+				*p = input
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeEncrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	result, err := k.client.Encrypt(ctx, input)
 	if err != nil {
 		return nil, err
 	}

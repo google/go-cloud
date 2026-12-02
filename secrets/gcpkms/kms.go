@@ -27,11 +27,14 @@
 //
 // # As
 //
-// gcpkms exposes the following type for As:
+// gcpkms exposes the following types for As:
 //   - Error: *google.golang.org/grpc/status.Status (note: does not work with errors.As, because it's not an error)
+//   - EncryptOptions.BeforeEncrypt: *kmspb.EncryptRequest
+//   - DecryptOptions.BeforeDecrypt: *kmspb.DecryptRequest
 package gcpkms // import "gocloud.dev/secrets/gcpkms"
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -47,6 +50,7 @@ import (
 	"gocloud.dev/internal/gcerr"
 	"gocloud.dev/internal/useragent"
 	"gocloud.dev/secrets"
+	"gocloud.dev/secrets/driver"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc/status"
 )
@@ -172,11 +176,23 @@ type keeper struct {
 }
 
 // Decrypt decrypts the ciphertext using the key constructed from ki.
-func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
+func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.DecryptOptions) ([]byte, error) {
 	req := &kmspb.DecryptRequest{
 		Name:                        k.keyResourceID,
 		Ciphertext:                  ciphertext,
-		AdditionalAuthenticatedData: k.opts.AdditionalAuthenticatedData,
+		AdditionalAuthenticatedData: bytes.Clone(k.opts.AdditionalAuthenticatedData),
+	}
+	if opts.BeforeDecrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**kmspb.DecryptRequest); ok {
+				*p = req
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeDecrypt(asFunc); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := k.client.Decrypt(ctx, req)
 	if err != nil {
@@ -186,11 +202,23 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
 }
 
 // Encrypt encrypts the plaintext into a ciphertext.
-func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
+func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.EncryptOptions) ([]byte, error) {
 	req := &kmspb.EncryptRequest{
 		Name:                        k.keyResourceID,
 		Plaintext:                   plaintext,
-		AdditionalAuthenticatedData: k.opts.AdditionalAuthenticatedData,
+		AdditionalAuthenticatedData: bytes.Clone(k.opts.AdditionalAuthenticatedData),
+	}
+	if opts.BeforeEncrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**kmspb.EncryptRequest); ok {
+				*p = req
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeEncrypt(asFunc); err != nil {
+			return nil, err
+		}
 	}
 	resp, err := k.client.Encrypt(ctx, req)
 	if err != nil {

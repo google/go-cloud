@@ -36,11 +36,11 @@ type erroringKeeper struct {
 	closeErr error
 }
 
-func (k *erroringKeeper) Decrypt(ctx context.Context, b []byte) ([]byte, error) {
+func (k *erroringKeeper) Decrypt(ctx context.Context, b []byte, opts *driver.DecryptOptions) ([]byte, error) {
 	return nil, errFake
 }
 
-func (k *erroringKeeper) Encrypt(ctx context.Context, b []byte) ([]byte, error) {
+func (k *erroringKeeper) Encrypt(ctx context.Context, b []byte, opts *driver.EncryptOptions) ([]byte, error) {
 	return nil, errFake
 }
 
@@ -68,8 +68,14 @@ func TestErrorsAreWrapped(t *testing.T) {
 	_, err := k.Decrypt(ctx, nil)
 	verifyWrap("Decrypt", err)
 
+	_, err = k.DecryptWithOptions(ctx, nil, nil)
+	verifyWrap("DecryptWithOptions", err)
+
 	_, err = k.Encrypt(ctx, nil)
 	verifyWrap("Encrypt", err)
+
+	_, err = k.EncryptWithOptions(ctx, nil, nil)
+	verifyWrap("EncryptWithOptions", err)
 
 	err = k.Close()
 	verifyWrap("Close", err)
@@ -92,7 +98,13 @@ func TestKeeperIsClosed(t *testing.T) {
 	if _, err := k.Decrypt(ctx, nil); err != errClosed {
 		t.Error(err)
 	}
+	if _, err := k.DecryptWithOptions(ctx, nil, nil); err != errClosed {
+		t.Error(err)
+	}
 	if _, err := k.Encrypt(ctx, nil); err != errClosed {
+		t.Error(err)
+	}
+	if _, err := k.EncryptWithOptions(ctx, nil, nil); err != errClosed {
 		t.Error(err)
 	}
 	if err := k.Close(); err != errClosed {

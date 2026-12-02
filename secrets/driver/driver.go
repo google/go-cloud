@@ -23,6 +23,24 @@ import (
 	"gocloud.dev/gcerrors"
 )
 
+// EncryptOptions controls options for Encrypt.
+type EncryptOptions struct {
+	// BeforeEncrypt is a callback that must be called exactly once before
+	// encrypting, after any keeper-level options are applied. It is nil if the
+	// caller passed no hook.
+	// asFunc allows drivers to expose driver-specific types.
+	BeforeEncrypt func(asFunc func(any) bool) error
+}
+
+// DecryptOptions controls options for Decrypt.
+type DecryptOptions struct {
+	// BeforeDecrypt is a callback that must be called exactly once before
+	// decrypting, after any keeper-level options are applied. It is nil if the
+	// caller passed no hook.
+	// asFunc allows drivers to expose driver-specific types.
+	BeforeDecrypt func(asFunc func(any) bool) error
+}
+
 // Keeper holds the key information to encrypt a plain text message into a
 // cipher message, as well as decrypt a cipher message into a plain text
 // message.
@@ -31,10 +49,14 @@ type Keeper interface {
 	// Decrypt *may* decrypt ciphertexts that were encrypted using a different
 	// key than the one provided to Keeper; some drivers encode the key used
 	// in the ciphertext.
-	Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
+	//
+	// opts is guaranteed to be non-nil.
+	Decrypt(ctx context.Context, ciphertext []byte, opts *DecryptOptions) ([]byte, error)
 
 	// Encrypt encrypts the plaintext using the key, and returns the ciphertext.
-	Encrypt(ctx context.Context, plaintext []byte) ([]byte, error)
+	//
+	// opts is guaranteed to be non-nil.
+	Encrypt(ctx context.Context, plaintext []byte, opts *EncryptOptions) ([]byte, error)
 
 	// Close releases any resources used for the Keeper.
 	Close() error

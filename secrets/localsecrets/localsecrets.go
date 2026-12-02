@@ -39,6 +39,7 @@ import (
 
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/secrets"
+	"gocloud.dev/secrets/driver"
 	"golang.org/x/crypto/nacl/secretbox"
 )
 
@@ -142,10 +143,15 @@ const nonceSize = 24
 
 // Encrypt encrypts a message using a per-message generated nonce and
 // the secret held in the Keeper.
-func (k *keeper) Encrypt(ctx context.Context, message []byte) ([]byte, error) {
+func (k *keeper) Encrypt(ctx context.Context, message []byte, opts *driver.EncryptOptions) ([]byte, error) {
 	var nonce [nonceSize]byte
 	if _, err := io.ReadFull(rand.Reader, nonce[:]); err != nil {
 		return nil, err
+	}
+	if opts.BeforeEncrypt != nil {
+		if err := opts.BeforeEncrypt(func(any) bool { return false }); err != nil {
+			return nil, err
+		}
 	}
 	// secretbox.Seal appends the encrypted message to its first argument and returns
 	// the result; using a slice on top of the nonce array for this "out" arg allows reading
@@ -155,12 +161,18 @@ func (k *keeper) Encrypt(ctx context.Context, message []byte) ([]byte, error) {
 
 // Decrypt decrypts a message using a nonce that is read out of the first nonceSize bytes
 // of the message and a secret held in the Keeper.
-func (k *keeper) Decrypt(ctx context.Context, message []byte) ([]byte, error) {
+func (k *keeper) Decrypt(ctx context.Context, message []byte, opts *driver.DecryptOptions) ([]byte, error) {
 	if len(message) < nonceSize {
 		return nil, fmt.Errorf("localsecrets: invalid message length (%d, expected at least %d)", len(message), nonceSize)
 	}
 	var decryptNonce [nonceSize]byte
 	copy(decryptNonce[:], message[:nonceSize])
+
+	if opts.BeforeDecrypt != nil {
+		if err := opts.BeforeDecrypt(func(any) bool { return false }); err != nil {
+			return nil, err
+		}
+	}
 
 	decrypted, ok := secretbox.Open(nil, message[nonceSize:], &decryptNonce, &k.secretKey)
 	if !ok {

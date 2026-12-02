@@ -16,6 +16,7 @@ package memdocstore
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -514,5 +515,145 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 	if !cmp.Equal(got, docs) {
 		t.Errorf("\ngot  %v\nwant %v", got, docs)
+	}
+}
+
+func TestStoredDocsDoNotAliasUserValues(t *testing.T) {
+	// The collection keeps its own copy of each document: changing a value
+	// after Put, or changing a value returned by Get, must not change what
+	// is stored.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+
+	b := []byte("abc")
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "k", "b": b, "m": map[string]any{"x": "y"}}); err != nil {
+		t.Fatal(err)
+	}
+	b[0] = 'X' // change the caller's slice after Put
+
+	got := docmap{drivertest.KeyField: "k"}
+	if err := coll.Get(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	// Change what Get returned.
+	got["b"].([]byte)[1] = 'Y'
+	got["m"].(map[string]any)["x"] = "changed"
+
+	got2 := docmap{drivertest.KeyField: "k"}
+	if err := coll.Get(ctx, got2); err != nil {
+		t.Fatal(err)
+	}
+	want := docmap{drivertest.KeyField: "k", "b": []byte("abc"), "m": map[string]any{"x": "y"}}
+	if diff := cmp.Diff(got2, want); diff != "" {
+		t.Errorf("stored document changed without a write (got=-, want=+): %s", diff)
+	}
+}
+
+func TestQueryConcurrentWithUpdate(t *testing.T) {
+	// Query results are decoded after RunGetQuery returns, without the
+	// collection's lock. They must not read the stored documents that a
+	// concurrent Update changes in place. Run with -race.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "k", "n": 0, "m": map[string]any{"a": 0}}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 200 {
+			mods := docstore.Mods{"n": docstore.Increment(1), "m.a": i, docstore.FieldPath(fmt.Sprintf("m.f%d", i%10)): i}
+			if err := coll.Update(ctx, docmap{drivertest.KeyField: "k"}, mods); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	defer func() { <-done }()
+	for range 200 {
+		iter := coll.Query().Get(ctx)
+		for {
+			got := docmap{}
+			if err := iter.Next(ctx, got); err == io.EOF {
+				break
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		}
+		iter.Stop()
+	}
+}
+
+func TestGetResultConcurrentWithUpdate(t *testing.T) {
+	// A nested map returned by Get must not be the stored map that a
+	// concurrent Update changes in place. Run with -race.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "k", "m": map[string]any{"a": 0}}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := range 200 {
+			if err := coll.Update(ctx, docmap{drivertest.KeyField: "k"}, docstore.Mods{"m.a": i}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	defer func() { <-done }()
+	for range 200 {
+		got := docmap{drivertest.KeyField: "k"}
+		if err := coll.Get(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		for range got["m"].(map[string]any) {
+		}
+	}
+}
+
+func TestQueryResultMatchesFilter(t *testing.T) {
+	// A query's results are the documents that matched its filter, as they
+	// were when they matched. An Update before the caller reads them must not
+	// turn a result into a document that fails the filter.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "k", "n": 1}); err != nil {
+		t.Fatal(err)
+	}
+	iter := coll.Query().Where("n", "=", 1).Get(ctx)
+	defer iter.Stop()
+	if err := coll.Update(ctx, docmap{drivertest.KeyField: "k"}, docstore.Mods{"n": 2}); err != nil {
+		t.Fatal(err)
+	}
+	got := docmap{}
+	if err := iter.Next(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if got["n"] != int64(1) {
+		t.Errorf("query for n = 1 returned n = %v", got["n"])
 	}
 }

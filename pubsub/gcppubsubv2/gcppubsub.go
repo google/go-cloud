@@ -326,8 +326,8 @@ type TopicOptions struct {
 	BatcherOptions batcher.Options
 }
 
-// OpenTopic returns a *pubsub.Topic backed by an existing GCP PubSub topic
-// topicName is the last part of the full topic path, e.g., "foo" from "projects/<projectID>/topic/foo".
+// OpenTopic returns a *pubsub.Topic backed by an existing GCP PubSub topic.
+// topicName is a topic ID in the client's project, e.g. "foo", or a full topic path "projects/<projectID>/topics/foo".
 // See the package documentation for an example.
 func OpenTopic(client *raw.Client, topicName string, opts *TopicOptions) *pubsub.Topic {
 	publisher := client.Publisher(topicName)
@@ -338,18 +338,17 @@ func OpenTopic(client *raw.Client, topicName string, opts *TopicOptions) *pubsub
 	return pubsub.NewTopic(openTopic(publisher), bo)
 }
 
-var topicPathRE = regexp.MustCompile("^projects/.+/topics/(.+)$")
+var topicPathRE = regexp.MustCompile("^projects/.+/topics/.+$")
 
 // OpenTopicByPath returns a *pubsub.Topic backed by an existing GCP PubSub
-// topic. topicPath must be of the form "projects/<projectID>/topic/<topic>".
+// topic. topicPath must be of the form "projects/<projectID>/topics/<topic>".
 // See the package documentation for an example.
 func OpenTopicByPath(client *raw.Client, topicPath string, opts *TopicOptions) (*pubsub.Topic, error) {
-	matches := topicPathRE.FindStringSubmatch(topicPath)
-	if len(matches) != 2 {
+	if !topicPathRE.MatchString(topicPath) {
 		return nil, fmt.Errorf("invalid topicPath %q; must match %v", topicPath, topicPathRE)
 	}
-	topicName := matches[1]
-	return OpenTopic(client, topicName, opts), nil
+	// Use the full path, so that the project in it is used instead of the client's.
+	return OpenTopic(client, topicPath, opts), nil
 }
 
 // openTopic returns the driver for OpenTopic. This function exists so the test
@@ -477,7 +476,9 @@ type SubscriptionOptions struct {
 }
 
 // OpenSubscription returns a *pubsub.Subscription backed by an existing GCP
-// PubSub subscription subscriptionName. See the package documentation for an example.
+// PubSub subscription. subscriptionName is a subscription ID in the client's project,
+// or a full subscription path "projects/<projectID>/subscriptions/<subscription>".
+// See the package documentation for an example.
 func OpenSubscription(client *raw.Client, subscriptionName string, opts *SubscriptionOptions) *pubsub.Subscription {
 	subscriber := client.Subscriber(subscriptionName)
 	dsub := openSubscription(subscriber, opts)
@@ -488,19 +489,18 @@ func OpenSubscription(client *raw.Client, subscriptionName string, opts *Subscri
 	return pubsub.NewSubscription(dsub, rbo, abo)
 }
 
-var subscriptionPathRE = regexp.MustCompile("^projects/.+/subscriptions/(.+)$")
+var subscriptionPathRE = regexp.MustCompile("^projects/.+/subscriptions/.+$")
 
 // OpenSubscriptionByPath returns a *pubsub.Subscription backed by an existing
 // GCP PubSub subscription. subscriptionPath must be of the form
 // "projects/<projectID>/subscriptions/<subscription>".
 // See the package documentation for an example.
 func OpenSubscriptionByPath(client *raw.Client, subscriptionPath string, opts *SubscriptionOptions) (*pubsub.Subscription, error) {
-	matches := subscriptionPathRE.FindStringSubmatch(subscriptionPath)
-	if len(matches) != 2 {
+	if !subscriptionPathRE.MatchString(subscriptionPath) {
 		return nil, fmt.Errorf("invalid subscriptionPath %q; must match %v", subscriptionPath, subscriptionPathRE)
 	}
-	subscriptionName := matches[1]
-	return OpenSubscription(client, subscriptionName, opts), nil
+	// Use the full path, so that the project in it is used instead of the client's.
+	return OpenSubscription(client, subscriptionPath, opts), nil
 }
 
 // openSubscription returns a driver.Subscription.

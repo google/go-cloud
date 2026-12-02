@@ -16,6 +16,7 @@ package hashivault
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -103,6 +104,22 @@ func (v verifyAs) ErrorCheck(k *secrets.Keeper, err error) error {
 	var s string
 	if k.ErrorAs(err, &s) {
 		return errors.New("Keeper.ErrorAs expected to fail")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeEncrypt(as func(any) bool) error {
+	var m map[string]any
+	if !as(&m) {
+		return errors.New("BeforeEncrypt.As failed")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeDecrypt(as func(any) bool) error {
+	var m map[string]any
+	if !as(&m) {
+		return errors.New("BeforeDecrypt.As failed")
 	}
 	return nil
 }
@@ -263,7 +280,7 @@ func TestDecryptRejectsKeyIDThatEscapesEnginePrefix(t *testing.T) {
 	// A legitimate keyID reaches the expected path.
 	gotPath = ""
 	k := newKeeper(client, "tenant-a-key", nil)
-	if _, err := k.Decrypt(context.Background(), []byte("Y2lwaGVydGV4dA==")); err != nil {
+	if _, err := k.Decrypt(context.Background(), []byte("Y2lwaGVydGV4dA=="), &driver.DecryptOptions{}); err != nil {
 		t.Fatalf("Decrypt with a normal keyID: %v", err)
 	}
 	if want := "/v1/transit/decrypt/tenant-a-key"; gotPath != want {
@@ -275,7 +292,7 @@ func TestDecryptRejectsKeyIDThatEscapesEnginePrefix(t *testing.T) {
 	for _, keyID := range []string{"../../sys/health", "a/../../../auth/token/create"} {
 		gotPath = ""
 		k := newKeeper(client, keyID, nil)
-		if _, err := k.Decrypt(context.Background(), []byte("Y2lwaGVydGV4dA==")); err == nil {
+		if _, err := k.Decrypt(context.Background(), []byte("Y2lwaGVydGV4dA=="), &driver.DecryptOptions{}); err == nil {
 			t.Errorf("Decrypt with keyID %q: got no error, want rejection", keyID)
 		}
 		if gotPath != "" {
@@ -301,7 +318,7 @@ func TestEncryptRejectsKeyIDThatEscapesEnginePrefix(t *testing.T) {
 	// A legitimate keyID reaches the expected path.
 	gotPath = ""
 	k := newKeeper(client, "tenant-a-key", nil)
-	if _, err := k.Encrypt(context.Background(), []byte("hello")); err != nil {
+	if _, err := k.Encrypt(context.Background(), []byte("hello"), &driver.EncryptOptions{}); err != nil {
 		t.Fatalf("Encrypt with a normal keyID: %v", err)
 	}
 	if want := "/v1/transit/encrypt/tenant-a-key"; gotPath != want {
@@ -313,7 +330,7 @@ func TestEncryptRejectsKeyIDThatEscapesEnginePrefix(t *testing.T) {
 	for _, keyID := range []string{"../../sys/health", "a/../../../auth/token/create"} {
 		gotPath = ""
 		k := newKeeper(client, keyID, nil)
-		if _, err := k.Encrypt(context.Background(), []byte("hello")); err == nil {
+		if _, err := k.Encrypt(context.Background(), []byte("hello"), &driver.EncryptOptions{}); err == nil {
 			t.Errorf("Encrypt with keyID %q: got no error, want rejection", keyID)
 		}
 		if gotPath != "" {
@@ -424,5 +441,113 @@ func TestUnexpectedResponse(t *testing.T) {
 				t.Errorf("Decrypt: got error %v, want one containing %q", err, test.want)
 			}
 		})
+  }
+}
+
+func TestBeforeEncryptChangesAreSent(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody = nil
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":{"ciphertext":"vault:v1:Y2lwaGVydGV4dA=="}}`)
+	}))
+	defer srv.Close()
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper := OpenKeeper(client, "key1", nil)
+	defer func() { _ = keeper.Close() }()
+	ctx := context.Background()
+
+	setAAD := func(aad string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var m map[string]any
+			if !as(&m) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			m["associated_data"] = aad
+			return nil
+		}
+	}
+
+	tests := []struct {
+		AAD     string
+		WantAAD string
+	}{
+		// OK.
+		{"record-1", "record-1"},
+		// No hook, so no associated_data is sent.
+		{"", ""},
+	}
+	for _, test := range tests {
+		var opts *secrets.EncryptOptions
+		if test.AAD != "" {
+			opts = &secrets.EncryptOptions{BeforeEncrypt: setAAD(test.AAD)}
+		}
+		if _, err := keeper.EncryptWithOptions(ctx, []byte("hello"), opts); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := gotBody["associated_data"].(string); got != test.WantAAD {
+			t.Errorf("AAD %q: sent associated_data %q, want %q", test.AAD, got, test.WantAAD)
+		}
+	}
+}
+
+func TestBeforeDecryptChangesAreSent(t *testing.T) {
+	var gotBody map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody = nil
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":{"plaintext":"aGVsbG8="}}`)
+	}))
+	defer srv.Close()
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper := OpenKeeper(client, "key1", nil)
+	defer func() { _ = keeper.Close() }()
+	ctx := context.Background()
+
+	setAAD := func(aad string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var m map[string]any
+			if !as(&m) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			m["associated_data"] = aad
+			return nil
+		}
+	}
+
+	tests := []struct {
+		AAD     string
+		WantAAD string
+	}{
+		// OK.
+		{"record-1", "record-1"},
+		// No hook, so no associated_data is sent.
+		{"", ""},
+	}
+	for _, test := range tests {
+		var opts *secrets.DecryptOptions
+		if test.AAD != "" {
+			opts = &secrets.DecryptOptions{BeforeDecrypt: setAAD(test.AAD)}
+		}
+		if _, err := keeper.DecryptWithOptions(ctx, []byte("vault:v1:Y2lwaGVydGV4dA=="), opts); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := gotBody["associated_data"].(string); got != test.WantAAD {
+			t.Errorf("AAD %q: sent associated_data %q, want %q", test.AAD, got, test.WantAAD)
+		}
 	}
 }
