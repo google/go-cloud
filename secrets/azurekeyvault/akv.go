@@ -111,16 +111,18 @@ type URLOpener struct {
 // OpenKeeperURL opens an Azure KeyVault Keeper based on u.
 func (o *URLOpener) OpenKeeperURL(ctx context.Context, u *url.URL) (*secrets.Keeper, error) {
 	q := u.Query()
+	// Copy the options, so that URL parameters don't change o.
+	opts := o.Options
 	algorithm := q.Get("algorithm")
 	if algorithm != "" {
-		o.Options.Algorithm = azkeys.EncryptionAlgorithm(algorithm)
+		opts.Algorithm = azkeys.EncryptionAlgorithm(algorithm)
 		q.Del("algorithm")
 	}
 	for param := range q {
 		return nil, fmt.Errorf("open keeper %v: invalid query parameter %q", u, param)
 	}
 	keyID := "https://" + path.Join(u.Host, u.Path)
-	return OpenKeeper(o.ClientMaker, keyID, &o.Options)
+	return OpenKeeper(o.ClientMaker, keyID, &opts)
 }
 
 type keeper struct {
@@ -188,8 +190,10 @@ func openKeeper(clientMaker ClientMakerT, keyID string, opts *KeeperOptions) (*k
 	if opts == nil {
 		opts = &KeeperOptions{}
 	}
-	if opts.Algorithm == "" {
-		opts.Algorithm = azkeys.EncryptionAlgorithmRSAOAEP256
+	// Copy opts, so that later changes to it don't change the keeper.
+	keeperOpts := *opts
+	if keeperOpts.Algorithm == "" {
+		keeperOpts.Algorithm = azkeys.EncryptionAlgorithmRSAOAEP256
 	}
 	matches := keyIDRE.FindStringSubmatch(keyID)
 	if len(matches) != 3 {
@@ -212,7 +216,7 @@ func openKeeper(clientMaker ClientMakerT, keyID string, opts *KeeperOptions) (*k
 		keyVaultURI: keyVaultURI,
 		keyName:     keyName,
 		keyVersion:  keyVersion,
-		options:     opts,
+		options:     &keeperOpts,
 	}, nil
 }
 

@@ -299,6 +299,7 @@ type downloaderAtBucket struct {
 	r            stubReader
 	w            stubWriter
 	downloadedAt bool
+	gotKey       string
 	gotReadOpts  *driver.ReaderOptions
 	gotWriteOpts *driver.WriterOptions
 }
@@ -309,6 +310,7 @@ func (b *downloaderAtBucket) NewRangeReader(ctx context.Context, key string, off
 
 func (b *downloaderAtBucket) DownloadAt(ctx context.Context, key string, w io.WriterAt, opts *driver.ReaderOptions) error {
 	b.downloadedAt = true
+	b.gotKey = key
 	b.gotReadOpts = opts
 	return nil
 }
@@ -379,6 +381,52 @@ func TestDownloaderAt(t *testing.T) {
 	}
 	if !b4.r.downloaded {
 		t.Error("reader Download wasn't called when the driver lacks DownloaderAt")
+	}
+}
+
+func TestDownloaderAtThroughPrefixedAndSingleKeyBuckets(t *testing.T) {
+	ctx := context.Background()
+	parallel := &ReaderOptions{AllowParallelDownload: true}
+
+	b1 := &downloaderAtBucket{}
+	bucket1 := PrefixedBucket(NewBucket(b1), "dir/")
+	defer closeWithErrorCheck(t, bucket1)
+	if err := bucket1.Download(ctx, "key", &memWriterAt{}, parallel); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if !b1.downloadedAt || b1.gotKey != "dir/key" {
+		t.Errorf("PrefixedBucket: DownloadAt called %v with key %q, want true with %q", b1.downloadedAt, b1.gotKey, "dir/key")
+	}
+
+	b2 := &downloaderAtBucket{}
+	bucket2 := SingleKeyBucket(NewBucket(b2), "only")
+	defer closeWithErrorCheck(t, bucket2)
+	if err := bucket2.Download(ctx, "ignored", &memWriterAt{}, parallel); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if !b2.downloadedAt || b2.gotKey != "only" {
+		t.Errorf("SingleKeyBucket: DownloadAt called %v with key %q, want true with %q", b2.downloadedAt, b2.gotKey, "only")
+	}
+
+	b4 := &downloaderAtBucket{}
+	bucket4 := PrefixedBucket(PrefixedBucket(NewBucket(b4), "a/"), "b/")
+	defer closeWithErrorCheck(t, bucket4)
+	if err := bucket4.Download(ctx, "key", &memWriterAt{}, parallel); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if !b4.downloadedAt || b4.gotKey != "a/b/key" {
+		t.Errorf("nested PrefixedBucket: DownloadAt called %v with key %q, want true with %q", b4.downloadedAt, b4.gotKey, "a/b/key")
+	}
+
+	// A wrapper must not claim DownloaderAt when its base doesn't have it.
+	b3 := &loaderBucket{}
+	bucket3 := PrefixedBucket(NewBucket(b3), "dir/")
+	defer closeWithErrorCheck(t, bucket3)
+	if err := bucket3.Download(ctx, "key", &memWriterAt{}, parallel); err != nil {
+		t.Fatalf("Download failed: %v", err)
+	}
+	if !b3.r.downloaded {
+		t.Error("reader Download wasn't called when the base lacks DownloaderAt")
 	}
 }
 

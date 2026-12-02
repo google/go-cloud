@@ -28,7 +28,9 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
@@ -711,6 +713,42 @@ func TestNewServiceURL(t *testing.T) {
 			},
 			want: "http://127.0.0.1:8080/myaccount",
 		},
+		{
+			// Local emulator, non-bare URL with encoded "/".
+			opts: ServiceURLOptions{
+				AccountName:   "myaccount",
+				StorageDomain: "attacker.example%2F.localhost",
+			},
+			query: url.Values{
+				"localemu": {"true"},
+				"protocol": {"http"},
+			},
+			wantErrURL: true,
+		},
+		{
+			// Local emulator, non-bare URL with encoded "?".
+			opts: ServiceURLOptions{
+				AccountName:   "myaccount",
+				StorageDomain: "attacker.example%3F.localhost",
+			},
+			query: url.Values{
+				"localemu": {"true"},
+				"protocol": {"http"},
+			},
+			wantErrURL: true,
+		},
+		{
+			// Local emulator, non-bare URL with encoded "#".
+			opts: ServiceURLOptions{
+				AccountName:   "myaccount",
+				StorageDomain: "attacker.example%23.localhost",
+			},
+			query: url.Values{
+				"localemu": {"true"},
+				"protocol": {"http"},
+			},
+			wantErrURL: true,
+		},
 	}
 
 	for _, test := range tests {
@@ -723,7 +761,7 @@ func TestNewServiceURL(t *testing.T) {
 		}
 		got, err := NewServiceURL(opts)
 		if (err != nil) != test.wantErrURL {
-			t.Fatalf("(%v, %v): NewServiceURL got err %v want error %v", test.opts, test.query, err, test.wantErrURL)
+			t.Fatalf("(%v, %v): NewServiceURL got err %v result URL %q, want error %v", test.opts, test.query, err, got, test.wantErrURL)
 		}
 		if got != test.want {
 			t.Errorf("(%v, %v): got %q want %q", test.opts, test.query, got, test.want)
@@ -784,5 +822,71 @@ func TestOpenBucketFromURL(t *testing.T) {
 		if (err != nil) != test.WantErr {
 			t.Errorf("%s: got error %v, want error %v", test.URL, err, test.WantErr)
 		}
+	}
+}
+
+// closeCountingTransport counts how many response bodies are closed.
+type closeCountingTransport struct {
+	base   http.RoundTripper
+	closed atomic.Int32
+}
+
+func (t *closeCountingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(req)
+	if err == nil {
+		resp.Body = &countingBody{ReadCloser: resp.Body, closed: &t.closed}
+	}
+	return resp, err
+}
+
+type countingBody struct {
+	io.ReadCloser
+	closed *atomic.Int32
+}
+
+func (b *countingBody) Close() error {
+	b.closed.Add(1)
+	return b.ReadCloser.Close()
+}
+
+func TestZeroLengthReadClosesBody(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+		_, _ = io.WriteString(w, "hello world")
+	}))
+	defer srv.Close()
+
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &closeCountingTransport{base: &rewriteTransport{base: http.DefaultTransport, target: target}}
+	client, err := container.NewClientWithNoCredential(
+		"https://myaccount.blob.core.windows.net/mycontainer",
+		&container.ClientOptions{
+			ClientOptions: azcore.ClientOptions{
+				Transport: &http.Client{Transport: rt},
+			},
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b, err := OpenBucket(ctx, client, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+
+	r, err := b.NewRangeReader(ctx, "mykey", 0, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := rt.closed.Load(); got != 1 {
+		t.Errorf("closed %d response bodies, want 1", got)
 	}
 }

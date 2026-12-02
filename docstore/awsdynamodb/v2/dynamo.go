@@ -41,8 +41,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/feature/dynamodb/expression"
@@ -50,6 +52,7 @@ import (
 	dyn2Types "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
 	"github.com/google/wire"
+	"github.com/googleapis/gax-go/v2"
 	"gocloud.dev/docstore"
 	"gocloud.dev/docstore/driver"
 	"gocloud.dev/gcerrors"
@@ -200,23 +203,46 @@ func (c *collection) runGets(ctx context.Context, actions []*driver.Action, errs
 	t.Wait()
 }
 
+// maxBatchGetNoProgress is how many BatchGetItem calls in a row may process
+// none of their keys before batchGet gives up on them.
+const maxBatchGetNoProgress = 5
+
+// batchGetBackoff is the backoff between BatchGetItem calls for unprocessed
+// keys. Tests make it shorter.
+var batchGetBackoff = gax.Backoff{Initial: 100 * time.Millisecond, Max: 5 * time.Second}
+
 func (c *collection) batchGet(ctx context.Context, gets []*driver.Action, errs []error, opts *driver.RunActionsOptions, start, end int) {
+	keys := make([]map[string]dyn2Types.AttributeValue, 0, end-start+1)
+	// byKey maps the key of each Get that is sent to its index in gets. Keys
+	// are compared the way DynamoDB compares them, so items in the response can
+	// be matched to their Gets whatever Go types the documents use for keys.
+	byKey := make(map[string]int, end-start+1)
+	for i := start; i <= end; i++ {
+		av, ks, err := c.batchGetKey(gets[i].Doc)
+		if err == nil {
+			if _, ok := byKey[ks]; ok {
+				err = gcerr.Newf(gcerr.InvalidArgument, nil, "duplicate key in action list: %v", gets[i].Key)
+			}
+		}
+		if err != nil {
+			// Only this Get fails. A bad key would make DynamoDB reject the
+			// whole request.
+			errs[gets[i].Index] = err
+			continue
+		}
+		byKey[ks] = i
+		keys = append(keys, av)
+	}
+	if len(keys) == 0 {
+		return
+	}
 	// errors need to be mapped to the actions' indices.
 	setErr := func(err error) {
-		for i := start; i <= end; i++ {
+		for _, i := range byKey {
 			errs[gets[i].Index] = err
 		}
 	}
 
-	keys := make([]map[string]dyn2Types.AttributeValue, 0, end-start+1)
-	for i := start; i <= end; i++ {
-		av, err := encodeDocKeyFields(gets[i].Doc, c.partitionKey, c.sortKey)
-		if err != nil {
-			errs[gets[i].Index] = err
-		}
-
-		keys = append(keys, av.Value)
-	}
 	ka := dyn2Types.KeysAndAttributes{
 		Keys:           keys,
 		ConsistentRead: aws.Bool(c.opts.ConsistentRead),
@@ -258,49 +284,119 @@ func (c *collection) batchGet(ctx context.Context, gets []*driver.Action, errs [
 			return
 		}
 	}
-	out, err := c.db.BatchGetItem(ctx, in)
-	if err != nil {
-		setErr(err)
-		return
-	}
 	found := make([]bool, end-start+1)
-	am := mapActionIndices(gets, start, end)
-	for _, item := range out.Responses[c.table] {
-		if item != nil {
-			key := map[string]any{c.partitionKey: nil}
-			if c.sortKey != "" {
-				key[c.sortKey] = nil
+	// setPendingErr sets err on the Gets that don't have a result yet.
+	setPendingErr := func(err error) {
+		for _, i := range byKey {
+			if !found[i-start] {
+				errs[gets[i].Index] = err
 			}
-			keysOnly, err := driver.NewDocument(key)
-			if err != nil {
-				panic(err)
-			}
-			err = decodeDoc(&dyn2Types.AttributeValueMemberM{Value: item}, keysOnly)
+		}
+	}
+	bo := batchGetBackoff
+	noProgress := 0
+	for {
+		sent := len(in.RequestItems[c.table].Keys)
+		out, err := c.db.BatchGetItem(ctx, in)
+		if err != nil {
+			setPendingErr(err)
+			return
+		}
+		for _, item := range out.Responses[c.table] {
+			ks, err := c.keyString(item)
 			if err != nil {
 				continue
 			}
-			decKey, err := c.Key(keysOnly)
-			if err != nil {
+			i, ok := byKey[ks]
+			if !ok {
 				continue
 			}
-			i := am[decKey]
 			errs[gets[i].Index] = decodeDoc(&dyn2Types.AttributeValueMemberM{Value: item}, gets[i].Doc)
 			found[i-start] = true
 		}
+		// DynamoDB can return only some of the items, for example when the
+		// response would be over 16 MB. Ask again for the rest, as the AWS
+		// documentation recommends.
+		unprocessed := out.UnprocessedKeys[c.table].Keys
+		if len(unprocessed) == 0 {
+			break
+		}
+		// DynamoDB returns an error rather than process none of the keys,
+		// but don't loop forever if it doesn't.
+		if len(unprocessed) < sent {
+			// Some keys were read, so start the backoff again. It only grows
+			// while DynamoDB reads none of the keys.
+			noProgress = 0
+			bo = batchGetBackoff
+		} else if noProgress++; noProgress == maxBatchGetNoProgress {
+			setPendingErr(gcerr.Newf(gcerr.ResourceExhausted, nil, "BatchGetItem processed none of %d keys in %d attempts", sent, noProgress))
+			return
+		}
+		if err := gax.Sleep(ctx, bo.Pause()); err != nil {
+			setPendingErr(err)
+			return
+		}
+		// Send only this table's unprocessed keys, keeping the projection,
+		// consistency and any BeforeDo changes to this table's request.
+		next := in.RequestItems[c.table]
+		next.Keys = unprocessed
+		in.RequestItems = map[string]dyn2Types.KeysAndAttributes{c.table: next}
 	}
-	for delta, f := range found {
-		if !f {
-			errs[gets[start+delta].Index] = gcerr.Newf(gcerr.NotFound, nil, "item %v not found", gets[start+delta].Doc)
+	for _, i := range byKey {
+		if !found[i-start] {
+			errs[gets[i].Index] = gcerr.Newf(gcerr.NotFound, nil, "item %v not found", gets[i].Doc)
 		}
 	}
 }
 
-func mapActionIndices(actions []*driver.Action, start, end int) map[any]int {
-	m := make(map[any]int)
-	for i := start; i <= end; i++ {
-		m[actions[i].Key] = i
+// batchGetKey encodes the key fields of doc for a BatchGetItem request. It
+// also returns the key's string from keyString.
+func (c *collection) batchGetKey(doc driver.Document) (map[string]dyn2Types.AttributeValue, string, error) {
+	av, err := encodeDocKeyFields(doc, c.partitionKey, c.sortKey)
+	if err != nil {
+		return nil, "", gcerr.Newf(gcerr.InvalidArgument, err, "bad document key")
 	}
-	return m
+	ks, err := c.keyString(av.Value)
+	if err != nil {
+		return nil, "", gcerr.Newf(gcerr.InvalidArgument, err, "bad document key")
+	}
+	return av.Value, ks, nil
+}
+
+// keyString returns a string made from the key attributes of item. Two keys
+// have the same string if and only if DynamoDB treats them as the same key:
+// numbers are compared by value, so 1, 1.0 and 1E0 are the same key and large
+// integers are not rounded. It returns an error for a key DynamoDB would
+// reject, such as a missing or empty key attribute.
+func (c *collection) keyString(item map[string]dyn2Types.AttributeValue) (string, error) {
+	var b strings.Builder
+	for _, name := range []string{c.partitionKey, c.sortKey} {
+		if name == "" {
+			continue
+		}
+		var typ, val string
+		switch v := item[name].(type) {
+		case *dyn2Types.AttributeValueMemberS:
+			typ, val = "S", v.Value
+		case *dyn2Types.AttributeValueMemberN:
+			r, ok := new(big.Rat).SetString(v.Value)
+			if !ok {
+				return "", fmt.Errorf("key field %q: invalid number %q", name, v.Value)
+			}
+			typ, val = "N", r.RatString()
+		case *dyn2Types.AttributeValueMemberB:
+			typ, val = "B", string(v.Value)
+		case nil, *dyn2Types.AttributeValueMemberNULL:
+			return "", fmt.Errorf("missing key field %q", name)
+		default:
+			return "", fmt.Errorf("key field %q must be a string, number or binary value", name)
+		}
+		if val == "" {
+			return "", fmt.Errorf("key field %q is empty", name)
+		}
+		fmt.Fprintf(&b, "%s%d:%s", typ, len(val), val)
+	}
+	return b.String(), nil
 }
 
 // runWrites executes all the writes as separate RPCs, concurrently.

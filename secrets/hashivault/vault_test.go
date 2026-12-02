@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 	"time"
@@ -347,5 +348,45 @@ func TestOpenKeeperRejectsKeyIDThatEscapesEnginePrefix(t *testing.T) {
 	}
 	if gotPath != "" {
 		t.Errorf("request reached the server at path %q; want no request sent", gotPath)
+	}
+}
+
+func TestURLOpenerEngineIsPerURL(t *testing.T) {
+	var gotPath string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"data":{"ciphertext":"vault:v1:Y2lwaGVydGV4dA=="}}`)
+	}))
+	defer srv.Close()
+
+	client, err := api.NewClient(&api.Config{Address: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opener := &URLOpener{Client: client}
+	ctx := context.Background()
+	for _, test := range []struct {
+		url, wantPath string
+	}{
+		{"hashivault://key1?engine=custom", "/v1/custom/encrypt/key1"},
+		{"hashivault://key2", "/v1/transit/encrypt/key2"},
+	} {
+		u, err := url.Parse(test.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		keeper, err := opener.OpenKeeperURL(ctx, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = keeper.Close() }()
+		gotPath = ""
+		if _, err := keeper.Encrypt(ctx, []byte("hello")); err != nil {
+			t.Fatal(err)
+		}
+		if gotPath != test.wantPath {
+			t.Errorf("%s: request path = %q, want %q", test.url, gotPath, test.wantPath)
+		}
 	}
 }

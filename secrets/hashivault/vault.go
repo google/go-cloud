@@ -157,29 +157,32 @@ type URLOpener struct {
 
 // OpenKeeperURL opens the Keeper URL.
 func (o *URLOpener) OpenKeeperURL(ctx context.Context, u *url.URL) (*secrets.Keeper, error) {
+	// Copy the options, so that URL parameters don't change o.
+	opts := o.Options
 	for param, vals := range u.Query() {
 		switch param {
 		case "engine":
-			o.Options.Engine = vals[0]
+			opts.Engine = vals[0]
 		default:
 			return nil, fmt.Errorf("open keeper %v: invalid query parameter %q", u, param)
 		}
 	}
-	return OpenKeeper(o.Client, path.Join(u.Host, u.Path), &o.Options), nil
+	return OpenKeeper(o.Client, path.Join(u.Host, u.Path), &opts), nil
 }
 
 func newKeeper(client *api.Client, keyID string, opts *KeeperOptions) *keeper {
 	if opts == nil {
 		opts = &KeeperOptions{}
 	}
-	if opts.Engine == "" {
-		opts.Engine = "transit"
-	}
-	return &keeper{
+	k := &keeper{
 		keyID:  keyID,
 		client: client,
 		opts:   *opts,
 	}
+	if k.opts.Engine == "" {
+		k.opts.Engine = "transit"
+	}
+	return k
 }
 
 // OpenKeeper returns a *secrets.Keeper that uses the Transit Secrets Engine of
