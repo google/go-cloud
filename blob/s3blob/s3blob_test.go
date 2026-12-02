@@ -300,7 +300,7 @@ func TestOpenBucket(t *testing.T) {
 			var client *s3.Client
 			if !test.nilClient {
 				cfg, _, done, _ := setup.NewAWSv2Config(ctx, t, region, false)
-				 done()
+				defer done()
 				client = s3.NewFromConfig(cfg)
 			}
 
