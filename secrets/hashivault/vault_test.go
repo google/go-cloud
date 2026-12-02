@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -388,5 +389,40 @@ func TestURLOpenerEngineIsPerURL(t *testing.T) {
 		if gotPath != test.wantPath {
 			t.Errorf("%s: request path = %q, want %q", test.url, gotPath, test.wantPath)
 		}
+	}
+}
+
+func TestUnexpectedResponse(t *testing.T) {
+	for _, test := range []struct {
+		name, body, want string
+	}{
+		{"empty", "", "empty response"},
+		{"wrapped", `{"wrap_info":{"token":"t","ttl":60}}`, "wrapped response"},
+		{"no data", `{"data":{}}`, "missing or non-string field"},
+		{"not a string", `{"data":{"ciphertext":1,"plaintext":1}}`, "missing or non-string field"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.body == "" {
+					w.WriteHeader(http.StatusNoContent)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, test.body)
+			}))
+			defer srv.Close()
+
+			client, err := api.NewClient(&api.Config{Address: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			k := newKeeper(client, "key", nil)
+			if _, err := k.Encrypt(context.Background(), []byte("hello")); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Encrypt: got error %v, want one containing %q", err, test.want)
+			}
+			if _, err := k.Decrypt(context.Background(), []byte("vault:v1:abc")); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("Decrypt: got error %v, want one containing %q", err, test.want)
+			}
+		})
 	}
 }

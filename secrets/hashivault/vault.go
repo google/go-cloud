@@ -211,7 +211,11 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
 	if err != nil {
 		return nil, err
 	}
-	return base64.StdEncoding.DecodeString(out.Data["plaintext"].(string))
+	plaintext, err := responseField(out, "plaintext")
+	if err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(plaintext)
 }
 
 // Encrypt encrypts a plaintext into a ciphertext.
@@ -226,7 +230,26 @@ func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	return []byte(secret.Data["ciphertext"].(string)), nil
+	ciphertext, err := responseField(secret, "ciphertext")
+	if err != nil {
+		return nil, err
+	}
+	return []byte(ciphertext), nil
+}
+
+// responseField returns the string value of field name in a Vault response's data.
+func responseField(secret *api.Secret, name string) (string, error) {
+	if secret == nil {
+		return "", fmt.Errorf("hashivault: Vault returned an empty response, expected field %q", name)
+	}
+	if secret.WrapInfo != nil {
+		return "", fmt.Errorf("hashivault: Vault returned a wrapped response, which is not supported (check VAULT_WRAP_TTL or the client's wrapping lookup func)")
+	}
+	v, ok := secret.Data[name].(string)
+	if !ok {
+		return "", fmt.Errorf("hashivault: Vault response has a missing or non-string field %q", name)
+	}
+	return v, nil
 }
 
 // vaultPath joins prefix and keyID into a Vault API path, and verifies that
