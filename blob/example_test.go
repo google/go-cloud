@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 
 	"cloud.google.com/go/storage"
@@ -626,4 +627,27 @@ func newTempDir() (string, func()) {
 		panic(err)
 	}
 	return dir, func() { _ = os.RemoveAll(dir) }
+}
+
+func ExampleURLMux_SetOptions() {
+	ctx := context.Background()
+
+	// Set the options before opening any bucket.
+	blob.DefaultURLMux().SetOptions(&blob.URLOpenerOptions{
+		ConfigureHTTPTransport: func(scheme string, t *http.Transport) {
+			// Configure each provider differently, using the URL scheme.
+			switch scheme {
+			case "s3":
+				t.MaxIdleConnsPerHost = 64
+			case "gs":
+				t.MaxIdleConnsPerHost = 32
+			}
+		},
+	})
+
+	bucket, err := blob.OpenBucket(ctx, "s3://my-bucket?region=us-west-1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = bucket.Close() }()
 }

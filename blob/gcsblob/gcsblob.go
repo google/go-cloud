@@ -34,6 +34,24 @@
 // see URLOpener.
 // See https://gocloud.dev/concepts/urls/ for background information.
 //
+// The default URL opener calls the URLOpenerOptions.ConfigureHTTPTransport
+// function set on blob.DefaultURLMux with a clone of gcp.DefaultTransport(),
+// the HTTP transport used for requests to Cloud Storage. If
+// gcp.DefaultTransport() is not an *http.Transport (for example, because
+// http.DefaultTransport was replaced with a wrapper), the function is not
+// called and that transport is used unchanged.
+//
+// The default URL opener builds its client the first time it opens a bucket
+// with a given universe_domain, and reuses that client for every later bucket
+// with the same universe_domain. As a result:
+//   - the function is called once per universe_domain, not once per bucket;
+//   - those buckets share one transport, and so one connection pool;
+//   - options set with SetOptions after that first open have no effect on
+//     that universe_domain, even for buckets opened later.
+//
+// The function does not apply to URLs with grpc=true or zonal=true, which do
+// not use HTTP, nor to a URLOpener you create, since you provide its Client.
+//
 // # Escaping
 //
 // Go CDK supports all UTF-8 strings; to make this work with services lacking
@@ -177,6 +195,17 @@ func (o *lazyCredsOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.
 		// Cache miss.
 		var opts Options
 		var creds *google.Credentials
+		transport := gcp.DefaultTransport()
+		if configure := blob.GetURLOpenerOptions(ctx).ConfigureHTTPTransport; configure != nil {
+			// Clone so that http.DefaultTransport is never modified. If it was
+			// replaced with a wrapper (for example, for tracing), keep it as is:
+			// there is no *http.Transport to configure.
+			if base, ok := transport.(*http.Transport); ok {
+				t := base.Clone()
+				configure(u.Scheme, t)
+				transport = t
+			}
+		}
 		// STORAGE_EMULATOR_HOST_GRPC is the gRPC equivalent; a local emulator
 		// needs separate ports for HTTP and gRPC, so either may be set.
 		if os.Getenv("STORAGE_EMULATOR_HOST") != "" || os.Getenv("STORAGE_EMULATOR_HOST_GRPC") != "" {
@@ -222,11 +251,11 @@ func (o *lazyCredsOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.
 			opts.MakeSignBytes = iam.CreateMakeSignBytesWith(ctx, opts.GoogleAccessID)
 		}
 
-		client, err := gcp.NewHTTPClient(gcp.DefaultTransport(), creds.TokenSource)
+		client, err := gcp.NewHTTPClient(transport, creds.TokenSource)
 		if err == nil {
 			// TokenSource is needed for grpc=true and zonal=true URLs, which build a
 			// separate gRPC client that cannot reuse the HTTP one.
-			opener = &URLOpener{Client: client, TokenSource: gcp.CredentialsTokenSource(creds), Options: opts}
+			opener = &URLOpener{Client: client, TokenSource: gcp.CredentialsTokenSource(creds), Options: opts, transport: transport}
 		} else {
 			openerErr = err
 		}
@@ -275,6 +304,20 @@ type URLOpener struct {
 
 	// Options specifies the default options to pass to OpenBucket.
 	Options Options
+
+	// transport, if non-nil, is the base transport for the unauthenticated
+	// clients built for anonymous=true and access_id=-. The default URL
+	// opener sets it so those URLs share its configured transport.
+	transport http.RoundTripper
+}
+
+// anonymousClient returns an unauthenticated HTTP client.
+func (o *URLOpener) anonymousClient() *gcp.HTTPClient {
+	transport := o.transport
+	if transport == nil {
+		transport = gcp.DefaultTransport()
+	}
+	return gcp.NewAnonymousHTTPClient(transport)
 }
 
 // OpenBucketURL opens the GCS bucket with the same name as the URL's host.
@@ -369,14 +412,14 @@ func (o *URLOpener) forParams(ctx context.Context, q url.Values) (*Options, *gcp
 		}
 		if isAnon {
 			opts.clear()
-			client = gcp.NewAnonymousHTTPClient(gcp.DefaultTransport())
+			client = o.anonymousClient()
 			params.anonymous = true
 		}
 	}
 	if accessID := q.Get("access_id"); accessID != "" && accessID != opts.GoogleAccessID {
 		opts.clear()
 		if accessID == "-" {
-			client = gcp.NewAnonymousHTTPClient(gcp.DefaultTransport())
+			client = o.anonymousClient()
 			params.anonymous = true
 		} else {
 			opts.GoogleAccessID = accessID

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -957,7 +958,8 @@ func TestURLMux(t *testing.T) {
 }
 
 type fakeOpener struct {
-	u *url.URL // last url passed to OpenBucketURL
+	u    *url.URL          // last url passed to OpenBucketURL
+	opts *URLOpenerOptions // options seen by the last OpenBucketURL
 }
 
 func (o *fakeOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*Bucket, error) {
@@ -965,5 +967,104 @@ func (o *fakeOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*Bucket, er
 		return nil, errors.New("fail")
 	}
 	o.u = u
+	o.opts = GetURLOpenerOptions(ctx)
 	return nil, nil
+}
+
+func TestURLMuxSetOptions(t *testing.T) {
+	ctx := context.Background()
+	var gotScheme string
+	opts := &URLOpenerOptions{
+		ConfigureHTTPTransport: func(scheme string, t *http.Transport) { gotScheme = scheme },
+	}
+	// isOpts reports whether got is a copy of opts.
+	isOpts := func(got *URLOpenerOptions) bool {
+		if got == nil || got.ConfigureHTTPTransport == nil {
+			return false
+		}
+		gotScheme = ""
+		got.ConfigureHTTPTransport("s", nil)
+		return gotScheme == "s"
+	}
+
+	for _, open := range []struct {
+		name string
+		f    func(*URLMux) error
+	}{
+		{"OpenBucket", func(mux *URLMux) error {
+			_, err := mux.OpenBucket(ctx, "foo://bar")
+			return err
+		}},
+		{"OpenBucketURL", func(mux *URLMux) error {
+			_, err := mux.OpenBucketURL(ctx, &url.URL{Scheme: "foo", Host: "bar"})
+			return err
+		}},
+	} {
+		t.Run(open.name, func(t *testing.T) {
+			mux := new(URLMux)
+			fake := &fakeOpener{}
+			mux.RegisterBucket("foo", fake)
+
+			// Without SetOptions, the opener gets the zero value.
+			if err := open.f(mux); err != nil {
+				t.Fatal(err)
+			}
+			if fake.opts == nil || fake.opts.ConfigureHTTPTransport != nil {
+				t.Errorf("without SetOptions: got %+v, want the zero value", fake.opts)
+			}
+
+			mux.SetOptions(opts)
+			if err := open.f(mux); err != nil {
+				t.Fatal(err)
+			}
+			if !isOpts(fake.opts) {
+				t.Error("opener did not get the options")
+			}
+
+			// Options can be changed after a bucket was opened.
+			mux.SetOptions(nil)
+			if err := open.f(mux); err != nil {
+				t.Fatal(err)
+			}
+			if fake.opts == nil || fake.opts.ConfigureHTTPTransport != nil {
+				t.Errorf("after SetOptions(nil): got %+v, want the zero value", fake.opts)
+			}
+		})
+	}
+
+	t.Run("copied", func(t *testing.T) {
+		mux := new(URLMux)
+		fake := &fakeOpener{}
+		mux.RegisterBucket("foo", fake)
+		o := *opts
+		mux.SetOptions(&o)
+		o.ConfigureHTTPTransport = nil // must not affect mux
+		if _, err := mux.OpenBucket(ctx, "foo://bar"); err != nil {
+			t.Fatal(err)
+		}
+		if !isOpts(fake.opts) {
+			t.Error("changing the options after SetOptions changed what the opener got")
+		}
+	})
+
+	t.Run("other mux", func(t *testing.T) {
+		mux := new(URLMux)
+		mux.SetOptions(opts)
+		other := new(URLMux)
+		fake := &fakeOpener{}
+		other.RegisterBucket("foo", fake)
+		if _, err := other.OpenBucket(ctx, "foo://bar"); err != nil {
+			t.Fatal(err)
+		}
+		if fake.opts.ConfigureHTTPTransport != nil {
+			t.Error("opener got the options of another mux")
+		}
+	})
+}
+
+func TestGetURLOpenerOptionsWithoutMux(t *testing.T) {
+	got := GetURLOpenerOptions(context.Background())
+	if got == nil || got.ConfigureHTTPTransport != nil {
+		t.Errorf("got %+v, want the zero value", got)
+	}
 }

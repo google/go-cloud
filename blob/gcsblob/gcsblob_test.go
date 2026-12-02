@@ -39,6 +39,7 @@ import (
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/gcp"
 	"gocloud.dev/internal/testing/setup"
+	"golang.org/x/oauth2"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 )
@@ -1223,5 +1224,109 @@ func TestRemainingSignedURLSchemes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestConfigureHTTPTransport(t *testing.T) {
+	// The emulator setting skips loading real credentials.
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
+
+	var configured atomic.Int32
+	var gotScheme string
+	opener := new(lazyCredsOpener)
+	mux := new(blob.URLMux)
+	mux.RegisterBucket(Scheme, opener)
+	mux.SetOptions(&blob.URLOpenerOptions{
+		ConfigureHTTPTransport: func(scheme string, tr *http.Transport) {
+			configured.Add(1)
+			gotScheme = scheme
+			tr.MaxIdleConnsPerHost = 64
+		},
+	})
+
+	ctx := context.Background()
+	for _, s := range []string{"gs://bucket1", "gs://bucket2"} {
+		b, err := mux.OpenBucket(ctx, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer b.Close()
+	}
+	if got := configured.Load(); got != 1 {
+		t.Errorf("ConfigureHTTPTransport called %d times, want 1", got)
+	}
+	if gotScheme != Scheme {
+		t.Errorf("ConfigureHTTPTransport got scheme %q, want %q", gotScheme, Scheme)
+	}
+
+	urlOpener := opener.openers[""].opener
+	checkBase := func(name string, rt http.RoundTripper) {
+		t.Helper()
+		tr, ok := rt.(*http.Transport)
+		if !ok {
+			t.Fatalf("%s: base transport is %T, want *http.Transport", name, rt)
+		}
+		if tr.MaxIdleConnsPerHost != 64 {
+			t.Errorf("%s: MaxIdleConnsPerHost = %d, want 64", name, tr.MaxIdleConnsPerHost)
+		}
+		if tr == http.DefaultTransport {
+			t.Errorf("%s: http.DefaultTransport was modified instead of a clone", name)
+		}
+	}
+	ot, ok := urlOpener.Client.Transport.(*oauth2.Transport)
+	if !ok {
+		t.Fatalf("authenticated client: Transport is %T, want *oauth2.Transport", urlOpener.Client.Transport)
+	}
+	checkBase("authenticated client", ot.Base)
+	// The anonymous client uses the transport directly, with no OAuth wrapper.
+	checkBase("anonymous client", urlOpener.anonymousClient().Transport)
+
+	if got := http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost; got == 64 {
+		t.Error("http.DefaultTransport was modified")
+	}
+}
+
+// wrappedTransport is an http.RoundTripper that is not an *http.Transport.
+type wrappedTransport struct{ http.RoundTripper }
+
+func TestConfigureHTTPTransportNotHTTPTransport(t *testing.T) {
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
+	orig := http.DefaultTransport
+	wrapped := wrappedTransport{orig}
+	http.DefaultTransport = wrapped
+	t.Cleanup(func() { http.DefaultTransport = orig })
+
+	opener := new(lazyCredsOpener)
+	mux := new(blob.URLMux)
+	mux.RegisterBucket(Scheme, opener)
+	mux.SetOptions(&blob.URLOpenerOptions{
+		ConfigureHTTPTransport: func(string, *http.Transport) {
+			t.Error("ConfigureHTTPTransport called, want it skipped")
+		},
+	})
+	b, err := mux.OpenBucket(context.Background(), "gs://bucket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ot := opener.openers[""].opener.Client.Transport.(*oauth2.Transport)
+	if ot.Base != wrapped {
+		t.Errorf("base transport = %v, want the wrapped http.DefaultTransport", ot.Base)
+	}
+}
+
+func TestNoConfigureHTTPTransport(t *testing.T) {
+	t.Setenv("STORAGE_EMULATOR_HOST", "localhost:1")
+	opener := new(lazyCredsOpener)
+	mux := new(blob.URLMux)
+	mux.RegisterBucket(Scheme, opener)
+	b, err := mux.OpenBucket(context.Background(), "gs://bucket")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	ot := opener.openers[""].opener.Client.Transport.(*oauth2.Transport)
+	if ot.Base != http.DefaultTransport {
+		t.Errorf("base transport = %v, want http.DefaultTransport", ot.Base)
 	}
 }

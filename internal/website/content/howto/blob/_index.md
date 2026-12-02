@@ -74,6 +74,38 @@ See the [guide below][] for constructor usage for each supported service.
 [Concepts: URLs]: {{< ref "/concepts/urls.md" >}}
 [guide below]: {{< ref "#services" >}}
 
+### Customizing the HTTP Transport {#transport}
+
+To customize the HTTP transport of buckets opened with `blob.OpenBucket`, set
+[`blob.URLOpenerOptions`][] on the default [`blob.URLMux`][] before opening any
+bucket. `ConfigureHTTPTransport` gets the URL scheme and the driver's default
+[`*http.Transport`][], so you can change only the fields you need, and
+configure each provider differently:
+
+```go
+blob.DefaultURLMux().SetOptions(&blob.URLOpenerOptions{
+	ConfigureHTTPTransport: func(scheme string, t *http.Transport) {
+		switch scheme {
+		case "s3":
+			t.MaxIdleConnsPerHost = 64
+		case "gs":
+			t.MaxIdleConnsPerHost = 32
+		}
+	},
+})
+```
+
+The `s3blob`, `gcsblob` and `azureblob` drivers apply it. `s3blob` calls the
+function every time it opens a bucket. `gcsblob` and `azureblob` call it only
+once: they build their client when they open their first bucket and reuse it
+for every bucket after that, so options set later have no effect on them, even
+for buckets opened later. Set the options before opening any bucket. See each
+driver's API reference for details.
+
+[`blob.URLOpenerOptions`]: https://godoc.org/gocloud.dev/blob#URLOpenerOptions
+[`blob.URLMux`]: https://godoc.org/gocloud.dev/blob#URLMux
+[`*http.Transport`]: https://pkg.go.dev/net/http#Transport
+
 ### Prefixed Buckets {#prefix}
 
 You can wrap a `*blob.Bucket` to always operate on a subfolder of the bucket

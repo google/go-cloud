@@ -24,8 +24,10 @@ import (
 	"net/url"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awscfg "github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
@@ -630,5 +632,95 @@ func TestURLOpenerDoesNotChangeOptions(t *testing.T) {
 		if opener.Options != want {
 			t.Errorf("%s: opener.Options changed to %+v, want %+v", s, opener.Options, want)
 		}
+	}
+}
+
+func TestConfigureHTTPTransport(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	for _, test := range []struct {
+		name   string
+		scheme string
+		opener blob.BucketURLOpener
+	}{
+		{"default opener", Scheme, new(urlSessionOpener)},
+		// A URLOpener on a custom mux, under another scheme.
+		{"URLOpener", "minio", &URLOpener{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			requests.Store(0)
+			var configured atomic.Int32
+			var gotScheme string
+			var gotMaxIdle int
+			mux := new(blob.URLMux)
+			mux.RegisterBucket(test.scheme, test.opener)
+			mux.SetOptions(&blob.URLOpenerOptions{
+				ConfigureHTTPTransport: func(scheme string, tr *http.Transport) {
+					configured.Add(1)
+					gotScheme = scheme
+					// Starts from the AWS SDK defaults.
+					gotMaxIdle = tr.MaxIdleConnsPerHost
+					tr.MaxIdleConnsPerHost = 64
+				},
+			})
+			ctx := context.Background()
+			b, err := mux.OpenBucket(ctx, test.scheme+"://mybucket?region=us-east-1&anonymous=true&use_path_style=true&endpoint="+url.QueryEscape(srv.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer b.Close()
+
+			if _, err := b.Exists(ctx, "key"); err != nil {
+				t.Fatalf("Exists: %v", err)
+			}
+			if got := configured.Load(); got != 1 {
+				t.Errorf("ConfigureHTTPTransport called %d times, want 1", got)
+			}
+			if gotScheme != test.scheme {
+				t.Errorf("ConfigureHTTPTransport got scheme %q, want %q", gotScheme, test.scheme)
+			}
+			if want := awshttp.DefaultHTTPTransportMaxIdleConnsPerHost; gotMaxIdle != want {
+				t.Errorf("transport passed to ConfigureHTTPTransport had MaxIdleConnsPerHost %d, want SDK default %d", gotMaxIdle, want)
+			}
+			if requests.Load() == 0 {
+				t.Error("no request reached the test server")
+			}
+
+			var client *s3.Client
+			if !b.As(&client) {
+				t.Fatal("As(*s3.Client) failed")
+			}
+			bc, ok := client.Options().HTTPClient.(*awshttp.BuildableClient)
+			if !ok {
+				t.Fatalf("HTTPClient is %T, want *awshttp.BuildableClient", client.Options().HTTPClient)
+			}
+			if got := bc.GetTransport().MaxIdleConnsPerHost; got != 64 {
+				t.Errorf("MaxIdleConnsPerHost = %d, want 64", got)
+			}
+		})
+	}
+}
+
+func TestConfigureHTTPClientKeepsBase(t *testing.T) {
+	base := awshttp.NewBuildableClient().WithTransportOptions(func(tr *http.Transport) {
+		tr.IdleConnTimeout = 42 * time.Second
+	})
+	got := configureHTTPClient(base, func(tr *http.Transport) {
+		tr.MaxConnsPerHost = 7
+	})
+	tr := got.(*awshttp.BuildableClient).GetTransport()
+	if tr.MaxConnsPerHost != 7 {
+		t.Errorf("MaxConnsPerHost = %d, want 7", tr.MaxConnsPerHost)
+	}
+	if tr.IdleConnTimeout != 42*time.Second {
+		t.Errorf("IdleConnTimeout = %v, want the base client's 42s", tr.IdleConnTimeout)
+	}
+	if base.GetTransport().MaxConnsPerHost == 7 {
+		t.Error("base client was modified")
 	}
 }
