@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"log"
 
+	"cloud.google.com/go/kms/apiv1/kmspb"
 	"gocloud.dev/secrets"
 	_ "gocloud.dev/secrets/gcpkms"
 	"gocloud.dev/secrets/localsecrets"
@@ -110,4 +111,67 @@ func ExampleKeeper_Decrypt() {
 
 	// PRAGMA: On gocloud.dev, hide the rest of the function.
 	_ = plainText
+}
+
+func ExampleKeeper_EncryptWithOptions() {
+	// This example is specific to the gcpkms implementation; it demonstrates
+	// access to the underlying cloud.google.com/go/kms/apiv1/kmspb.EncryptRequest
+	// type.
+	// The types exposed for As by gcpkms are documented in
+	// https://godoc.org/gocloud.dev/secrets/gcpkms#hdr-As
+	ctx := context.Background()
+
+	const url = "gcpkms://projects/proj/locations/global/keyRings/test/cryptoKeys/key"
+	keeper, err := secrets.OpenKeeper(ctx, url)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = keeper.Close() }()
+
+	beforeEncrypt := func(as func(any) bool) error {
+		var req *kmspb.EncryptRequest
+		if as(&req) {
+			req.AdditionalAuthenticatedData = []byte("record-1234")
+		}
+		return nil
+	}
+
+	options := secrets.EncryptOptions{BeforeEncrypt: beforeEncrypt}
+	cipherText, err := keeper.EncryptWithOptions(ctx, []byte("Go CDK secrets"), &options)
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = cipherText
+}
+
+func ExampleKeeper_DecryptWithOptions() {
+	// This example is specific to the gcpkms implementation; it demonstrates
+	// access to the underlying cloud.google.com/go/kms/apiv1/kmspb.DecryptRequest
+	// type.
+	// The types exposed for As by gcpkms are documented in
+	// https://godoc.org/gocloud.dev/secrets/gcpkms#hdr-As
+	ctx := context.Background()
+
+	const url = "gcpkms://projects/proj/locations/global/keyRings/test/cryptoKeys/key"
+	keeper, err := secrets.OpenKeeper(ctx, url)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer func() { _ = keeper.Close() }()
+
+	beforeDecrypt := func(as func(any) bool) error {
+		var req *kmspb.DecryptRequest
+		if as(&req) {
+			req.AdditionalAuthenticatedData = []byte("record-1234")
+		}
+		return nil
+	}
+
+	var cipherText []byte // obtained from elsewhere and random-looking
+	options := secrets.DecryptOptions{BeforeDecrypt: beforeDecrypt}
+	plainText, err := keeper.DecryptWithOptions(ctx, cipherText, &options)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(string(plainText))
 }

@@ -169,6 +169,22 @@ func (v verifyAs) ErrorCheck(k *secrets.Keeper, err error) error {
 	return nil
 }
 
+func (v verifyAs) BeforeEncrypt(as func(any) bool) error {
+	var p *azkeys.KeyOperationParameters
+	if !as(&p) {
+		return errors.New("BeforeEncrypt.As failed")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeDecrypt(as func(any) bool) error {
+	var p *azkeys.KeyOperationParameters
+	if !as(&p) {
+		return errors.New("BeforeDecrypt.As failed")
+	}
+	return nil
+}
+
 // Key Vault-specific tests.
 
 func dummyClientMaker(s string) (*azkeys.Client, error) {
@@ -246,8 +262,7 @@ func (fakeCred) GetToken(context.Context, policy.TokenRequestOptions) (azcore.Ac
 	return azcore.AccessToken{Token: "t", ExpiresOn: time.Now().Add(time.Hour)}, nil
 }
 
-// algRecorder is a fake Key Vault that records the algorithm of each encrypt
-// request.
+// algRecorder is a fake Key Vault that records the algorithm of each request.
 type algRecorder struct {
 	algs []string
 }
@@ -364,5 +379,103 @@ func TestKeyIDRE(t *testing.T) {
 				t.Errorf("got key version %s, want key version %s", k.keyVersion, testCase.keyVersion)
 			}
 		})
+	}
+}
+
+func TestBeforeEncryptChangesAreSent(t *testing.T) {
+	rec := &algRecorder{}
+	clientMaker := func(uri string) (*azkeys.Client, error) {
+		return azkeys.NewClient(uri, fakeCred{}, &azkeys.ClientOptions{
+			ClientOptions:                        policy.ClientOptions{Transport: rec},
+			DisableChallengeResourceVerification: true,
+		})
+	}
+	keeper, err := OpenKeeper(clientMaker, "https://mykeyvault.vault.azure.net/keys/mykey", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keeper.Close() }()
+	ctx := context.Background()
+
+	setAlg := func(alg azkeys.EncryptionAlgorithm) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var p *azkeys.KeyOperationParameters
+			if !as(&p) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			*p.Algorithm = alg
+			return nil
+		}
+	}
+
+	tests := []struct {
+		Alg     azkeys.EncryptionAlgorithm
+		WantAlg string
+	}{
+		// OK.
+		{azkeys.EncryptionAlgorithmRSA15, "RSA1_5"},
+		// No hook, so the keeper's algorithm is sent.
+		{"", "RSA-OAEP-256"},
+	}
+	for _, test := range tests {
+		var opts *secrets.EncryptOptions
+		if test.Alg != "" {
+			opts = &secrets.EncryptOptions{BeforeEncrypt: setAlg(test.Alg)}
+		}
+		if _, err := keeper.EncryptWithOptions(ctx, []byte("hello"), opts); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.algs[len(rec.algs)-1]; got != test.WantAlg {
+			t.Errorf("Alg %q: sent alg %q, want %q", test.Alg, got, test.WantAlg)
+		}
+	}
+}
+
+func TestBeforeDecryptChangesAreSent(t *testing.T) {
+	rec := &algRecorder{}
+	clientMaker := func(uri string) (*azkeys.Client, error) {
+		return azkeys.NewClient(uri, fakeCred{}, &azkeys.ClientOptions{
+			ClientOptions:                        policy.ClientOptions{Transport: rec},
+			DisableChallengeResourceVerification: true,
+		})
+	}
+	keeper, err := OpenKeeper(clientMaker, "https://mykeyvault.vault.azure.net/keys/mykey", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = keeper.Close() }()
+	ctx := context.Background()
+
+	setAlg := func(alg azkeys.EncryptionAlgorithm) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var p *azkeys.KeyOperationParameters
+			if !as(&p) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			*p.Algorithm = alg
+			return nil
+		}
+	}
+
+	tests := []struct {
+		Alg     azkeys.EncryptionAlgorithm
+		WantAlg string
+	}{
+		// OK.
+		{azkeys.EncryptionAlgorithmRSA15, "RSA1_5"},
+		// No hook, so the keeper's algorithm is sent.
+		{"", "RSA-OAEP-256"},
+	}
+	for _, test := range tests {
+		var opts *secrets.DecryptOptions
+		if test.Alg != "" {
+			opts = &secrets.DecryptOptions{BeforeDecrypt: setAlg(test.Alg)}
+		}
+		if _, err := keeper.DecryptWithOptions(ctx, []byte("ciphertext"), opts); err != nil {
+			t.Fatal(err)
+		}
+		if got := rec.algs[len(rec.algs)-1]; got != test.WantAlg {
+			t.Errorf("Alg %q: sent alg %q, want %q", test.Alg, got, test.WantAlg)
+		}
 	}
 }

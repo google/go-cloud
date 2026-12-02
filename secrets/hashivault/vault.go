@@ -27,7 +27,9 @@
 //
 // # As
 //
-// hashivault does not support any types for As.
+// hashivault exposes the following types for As:
+//   - EncryptOptions.BeforeEncrypt: map[string]any
+//   - DecryptOptions.BeforeDecrypt: map[string]any
 package hashivault
 
 import (
@@ -44,6 +46,7 @@ import (
 	"github.com/hashicorp/vault/api"
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/secrets"
+	"gocloud.dev/secrets/driver"
 )
 
 // Config is the authentication configurations of the Vault server.
@@ -200,14 +203,27 @@ type keeper struct {
 }
 
 // Decrypt decrypts the ciphertext into a plaintext.
-func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
+func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.DecryptOptions) ([]byte, error) {
 	p, err := vaultPath(k.opts.Engine+"/decrypt", k.keyID)
 	if err != nil {
 		return nil, err
 	}
-	out, err := k.client.Logical().Write(p, map[string]any{
+	data := map[string]any{
 		"ciphertext": string(ciphertext),
-	})
+	}
+	if opts.BeforeDecrypt != nil {
+		asFunc := func(i any) bool {
+			if m, ok := i.(*map[string]any); ok {
+				*m = data
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeDecrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	out, err := k.client.Logical().Write(p, data)
 	if err != nil {
 		return nil, err
 	}
@@ -215,14 +231,27 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
 }
 
 // Encrypt encrypts a plaintext into a ciphertext.
-func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
+func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.EncryptOptions) ([]byte, error) {
 	p, err := vaultPath(k.opts.Engine+"/encrypt", k.keyID)
 	if err != nil {
 		return nil, err
 	}
-	secret, err := k.client.Logical().Write(p, map[string]any{
+	data := map[string]any{
 		"plaintext": plaintext,
-	})
+	}
+	if opts.BeforeEncrypt != nil {
+		asFunc := func(i any) bool {
+			if m, ok := i.(*map[string]any); ok {
+				*m = data
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeEncrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	secret, err := k.client.Logical().Write(p, data)
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	cloudkms "cloud.google.com/go/kms/apiv1"
+	"cloud.google.com/go/kms/apiv1/kmspb"
 	"gocloud.dev/internal/testing/setup"
 	"gocloud.dev/secrets"
 	"gocloud.dev/secrets/driver"
@@ -90,6 +91,22 @@ func (v verifyAs) ErrorCheck(k *secrets.Keeper, err error) error {
 		return errors.New("Keeper.ErrorAs failed")
 	}
 	// Note: errors.As doesn't work, because status.Status isn't an error.
+	return nil
+}
+
+func (v verifyAs) BeforeEncrypt(as func(any) bool) error {
+	var req *kmspb.EncryptRequest
+	if !as(&req) {
+		return errors.New("BeforeEncrypt.As failed")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeDecrypt(as func(any) bool) error {
+	var req *kmspb.DecryptRequest
+	if !as(&req) {
+		return errors.New("BeforeDecrypt.As failed")
+	}
 	return nil
 }
 
@@ -187,5 +204,136 @@ func TestOpenKeeper(t *testing.T) {
 				t.Errorf("%s: got error during close: %v", test.URL, err)
 			}
 		}
+	}
+}
+
+func TestAdditionalAuthenticatedDataWithOptions(t *testing.T) {
+	// TODO(issue #3873): Remove the setup.Record check once goldens are updated.
+	if !*setup.Record {
+		t.Skip("replaying is not yet supported; run with -record against a real project")
+	}
+	ctx := context.Background()
+	conn, done := setup.NewGCPgRPCConn(ctx, t, endPoint, "secrets")
+	defer done()
+	client, err := cloudkms.NewKeyManagementClient(ctx, option.WithGRPCConn(conn))
+	if err != nil {
+		t.Fatalf("failed to connect: %v", err)
+	}
+
+	beforeEncrypt := func(aad string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var req *kmspb.EncryptRequest
+			if !as(&req) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			req.AdditionalAuthenticatedData = []byte(aad)
+			return nil
+		}
+	}
+	beforeDecrypt := func(aad string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var req *kmspb.DecryptRequest
+			if !as(&req) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			req.AdditionalAuthenticatedData = []byte(aad)
+			return nil
+		}
+	}
+
+	tests := []struct {
+		KeeperAAD  string
+		EncryptAAD string
+		DecryptAAD string
+		WantErr    bool
+	}{
+		// OK.
+		{"", "record-1", "record-1", false},
+		// Different AAD.
+		{"", "record-1", "record-2", true},
+		// AAD on encrypt only.
+		{"", "record-1", "", true},
+		// AAD on decrypt only.
+		{"", "", "record-1", true},
+		// OK, keeper AAD only.
+		{"keeper", "", "", false},
+		// OK, per-call AAD overrides the keeper AAD.
+		{"keeper", "record-1", "record-1", false},
+		// Per-call AAD overrides the keeper AAD on encrypt only.
+		{"keeper", "record-1", "", true},
+		// Per-call AAD overrides the keeper AAD on decrypt only.
+		{"keeper", "", "record-1", true},
+	}
+	secret := []byte("a secret")
+	for _, test := range tests {
+		var keeperOpts *KeeperOptions
+		if test.KeeperAAD != "" {
+			keeperOpts = &KeeperOptions{AdditionalAuthenticatedData: []byte(test.KeeperAAD)}
+		}
+		k := OpenKeeper(client, KeyResourceID(project, location, keyRing, keyID1), keeperOpts)
+		defer closeWithErrorCheck(t, k)
+
+		var encryptOpts *secrets.EncryptOptions
+		if test.EncryptAAD != "" {
+			encryptOpts = &secrets.EncryptOptions{BeforeEncrypt: beforeEncrypt(test.EncryptAAD)}
+		}
+		encryptedSecret, err := k.EncryptWithOptions(ctx, secret, encryptOpts)
+		if err != nil {
+			t.Fatalf("%+v: failed to encrypt: %v", test, err)
+		}
+
+		var decryptOpts *secrets.DecryptOptions
+		if test.DecryptAAD != "" {
+			decryptOpts = &secrets.DecryptOptions{BeforeDecrypt: beforeDecrypt(test.DecryptAAD)}
+		}
+		got, err := k.DecryptWithOptions(ctx, encryptedSecret, decryptOpts)
+		if (err != nil) != test.WantErr {
+			t.Errorf("%+v: got error %v, want error %v", test, err, test.WantErr)
+		}
+		if err == nil && string(got) != string(secret) {
+			t.Errorf("%+v: got %q, want %q", test, got, secret)
+		}
+	}
+}
+
+func TestAdditionalAuthenticatedDataIsCopied(t *testing.T) {
+	ctx := context.Background()
+	aad := []byte("keeper")
+	k := OpenKeeper(nil, KeyResourceID(project, location, keyRing, keyID1), &KeeperOptions{AdditionalAuthenticatedData: aad})
+	defer closeWithErrorCheck(t, k)
+	errStop := errors.New("stop before sending")
+
+	_, err := k.EncryptWithOptions(ctx, []byte("a secret"), &secrets.EncryptOptions{
+		BeforeEncrypt: func(as func(any) bool) error {
+			var req *kmspb.EncryptRequest
+			if !as(&req) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			req.AdditionalAuthenticatedData[0] = 'X'
+			return errStop
+		},
+	})
+	if !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	if string(aad) != "keeper" {
+		t.Errorf("BeforeEncrypt changed the keeper AAD to %q", aad)
+	}
+
+	_, err = k.DecryptWithOptions(ctx, []byte("ciphertext"), &secrets.DecryptOptions{
+		BeforeDecrypt: func(as func(any) bool) error {
+			var req *kmspb.DecryptRequest
+			if !as(&req) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			req.AdditionalAuthenticatedData[0] = 'X'
+			return errStop
+		},
+	})
+	if !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	if string(aad) != "keeper" {
+		t.Errorf("BeforeDecrypt changed the keeper AAD to %q", aad)
 	}
 }
