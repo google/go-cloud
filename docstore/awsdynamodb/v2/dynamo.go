@@ -160,7 +160,33 @@ func (c *collection) Key(doc driver.Document) (any, error) {
 	if c.sortKey != "" {
 		keys[1], _ = doc.GetField(c.sortKey) // ignore error since keys[1] is nil in that case
 	}
+	for i, field := range []string{c.partitionKey, c.sortKey} {
+		if keys[i], err = comparableKey(field, keys[i]); err != nil {
+			return nil, err
+		}
+	}
 	return keys, nil
+}
+
+// bytesKey is a binary key value. The key returned by Key must be comparable,
+// and a []byte is not. It is a separate type so that it never equals a string
+// key, as DynamoDB treats binary and string values as different.
+type bytesKey string
+
+func (k bytesKey) String() string { return fmt.Sprint([]byte(k)) }
+
+func comparableKey(field string, k any) (any, error) {
+	if k == nil {
+		return nil, nil
+	}
+	v := reflect.ValueOf(k)
+	if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
+		return bytesKey(v.Bytes()), nil
+	}
+	if !v.Comparable() {
+		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "key field %q: %v must be a string, number or binary value", field, k)
+	}
+	return k, nil
 }
 
 func (c *collection) RevisionField() string { return c.opts.RevisionField }
