@@ -56,6 +56,13 @@ const (
 	region     = "us-west-1"
 )
 
+func closeWithErrorCheck(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("failed to close: %v", err)
+	}
+}
+
 type harness struct {
 	client *s3.Client
 	opts   *Options
@@ -293,7 +300,7 @@ func TestOpenBucket(t *testing.T) {
 			var client *s3.Client
 			if !test.nilClient {
 				cfg, _, done, _ := setup.NewAWSv2Config(ctx, t, region, false)
-				defer done()
+				 done()
 				client = s3.NewFromConfig(cfg)
 			}
 
@@ -309,11 +316,7 @@ func TestOpenBucket(t *testing.T) {
 			// Create portable type.
 			b, err := OpenBucket(ctx, client, test.bucketName, nil)
 			if b != nil {
-				defer func(b *blob.Bucket) {
-					if err := b.Close(); err != nil {
-						t.Errorf("failed to Close: %v", err)
-					}
-				}(b)
+				defer closeWithErrorCheck(t, b)
 			}
 			if (err != nil) != test.wantErr {
 				t.Errorf("got err %v want error %v", err, test.wantErr)
@@ -391,11 +394,7 @@ func TestOpenBucketFromURL(t *testing.T) {
 	for _, test := range tests {
 		b, err := blob.OpenBucket(ctx, test.URL)
 		if b != nil {
-			defer func(b *blob.Bucket) {
-				if err := b.Close(); err != nil {
-					t.Errorf("failed to Close: %v", err)
-				}
-			}(b)
+			defer closeWithErrorCheck(t, b)
 		}
 		if (err != nil) != test.WantErr {
 			t.Errorf("%s: got error %v, want error %v", test.URL, err, test.WantErr)
@@ -465,11 +464,7 @@ func TestChecksumConfigurationPassthrough(t *testing.T) {
 			if err != nil {
 				t.Fatalf("failed to open bucket: %v", err)
 			}
-			defer func() {
-				if err := bucket.Close(); err != nil {
-					t.Errorf("failed to Close: %v", err)
-				}
-			}()
+			defer closeWithErrorCheck(t, bucket)
 
 			// Verify that the checksum configuration was applied
 			// We can't directly access the internal bucket struct, but we can verify
@@ -504,11 +499,7 @@ func TestRequestChecksumCalculation(t *testing.T) {
 				t.Fatal(err)
 			}
 			b := blob.NewBucket(drv)
-			defer func() {
-				if err := b.Close(); err != nil {
-					t.Errorf("failed to close: %v", err)
-				}
-			}()
+			defer closeWithErrorCheck(t, b)
 			if err := b.WriteAll(ctx, key, []byte(keyValue), nil); err != nil {
 				t.Fatal(err)
 			}
@@ -596,7 +587,7 @@ func TestZeroLengthReadClosesBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = b.Close() }()
+	defer closeWithErrorCheck(t, b)
 
 	r, err := b.NewRangeReader(ctx, "mykey", 0, 0, nil)
 	if err != nil {
@@ -673,7 +664,7 @@ func TestConfigureHTTPTransport(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer b.Close()
+			defer closeWithErrorCheck(t, b)
 
 			if _, err := b.Exists(ctx, "key"); err != nil {
 				t.Fatalf("Exists: %v", err)
