@@ -59,6 +59,12 @@ func (c *collection) RunGetQuery(_ context.Context, q *driver.Query) (driver.Doc
 		resultDocs = resultDocs[:q.Limit]
 	}
 
+	// The iterator decodes the documents after the lock is released, and
+	// Update changes stored documents in place, so give it copies.
+	for i, doc := range resultDocs {
+		resultDocs[i] = doc.copy()
+	}
+
 	// Include the key field in the field paths if there is one.
 	var fps [][]string
 	if len(q.FieldPaths) > 0 && c.keyField != "" {
