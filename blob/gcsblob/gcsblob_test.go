@@ -135,7 +135,7 @@ func TestOpenBucketGRPC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 cleanup()
+	defer cleanup()
 
 	for _, test := range []struct {
 		name       string
@@ -453,7 +453,7 @@ func TestWriteAllChunkSize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 closeWithErrorCheck(t, b)
+	defer closeWithErrorCheck(t, b)
 
 	errStop := errors.New("stop before upload")
 	chunkSize := func(t *testing.T, write func(*blob.WriterOptions) error, bufferSize int) int {
@@ -545,7 +545,7 @@ func TestOpenBucket(t *testing.T) {
 			if !test.nilClient {
 				var done func()
 				client, _, done = setup.NewGCPClient(ctx, t)
-				 done()
+				defer done()
 			}
 
 			// Create driver impl.
@@ -560,7 +560,7 @@ func TestOpenBucket(t *testing.T) {
 			// Create portable type.
 			b, err := OpenBucket(ctx, client, test.bucketName, nil)
 			if b != nil {
-				 closeWithErrorCheck(t, b)
+				defer closeWithErrorCheck(t, b)
 			}
 			if (err != nil) != test.wantErr {
 				t.Errorf("got err %v want error %v", err, test.wantErr)
@@ -576,14 +576,14 @@ func TestBeforeReadNonExistentKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 h.Close()
+	defer h.Close()
 
 	drv, err := h.MakeDriver(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bucket := blob.NewBucket(drv)
-	 closeWithErrorCheck(t, bucket)
+	defer closeWithErrorCheck(t, bucket)
 
 	// Try reading a nonexistent key.
 	_, err = bucket.NewReader(ctx, "nonexistent-key", &blob.ReaderOptions{
@@ -634,7 +634,7 @@ func TestNewRangeReaderBeforeReadError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello world")
 	}))
-	 srv.Close()
+	defer srv.Close()
 
 	ctx := context.Background()
 	rt := &closeCountingTransport{base: http.DefaultTransport}
@@ -642,7 +642,7 @@ func TestNewRangeReaderBeforeReadError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 func() { _ = client.Close() }()
+	defer func() { _ = client.Close() }()
 	drv := &bucket{name: "bucket", client: client, opts: &Options{}}
 
 	errBeforeRead := errors.New("before read failed")
@@ -676,14 +676,14 @@ func TestPreconditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 h.Close()
+	defer h.Close()
 
 	drv, err := h.MakeDriver(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bucket := blob.NewBucket(drv)
-	 closeWithErrorCheck(t, bucket)
+	defer closeWithErrorCheck(t, bucket)
 
 	// Try writing with a failing precondition.
 	if err := bucket.WriteAll(ctx, key, []byte(content), &blob.WriterOptions{
@@ -714,7 +714,7 @@ func TestPreconditions(t *testing.T) {
 	}); err != nil {
 		t.Errorf("got error %v, wanted nil", err)
 	}
-	 func() {
+	defer func() {
 		if err := bucket.Delete(ctx, key); err != nil {
 			t.Errorf("failed to Delete: %v", err)
 		}
@@ -761,7 +761,7 @@ func TestPreconditions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 closeWithErrorCheck(t, reader)
+	defer closeWithErrorCheck(t, reader)
 	gotBytes, err := io.ReadAll(reader)
 	if err != nil {
 		t.Fatal(err)
@@ -817,7 +817,7 @@ func TestPreconditions(t *testing.T) {
 	if err != nil {
 		t.Error(err)
 	}
-	 func() {
+	defer func() {
 		if err := bucket.Delete(ctx, key2); err != nil {
 			t.Errorf("failed to Delete: %v", err)
 		}
@@ -833,7 +833,7 @@ func TestURLOpenerForParams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	 func() { _ = os.Remove(pkFile.Name()) }()
+	defer func() { _ = os.Remove(pkFile.Name()) }()
 	if _, err := pkFile.Write(privateKey); err != nil {
 		t.Fatal(err)
 	}
