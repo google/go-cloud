@@ -15,6 +15,7 @@
 package memdocstore
 
 import (
+	"bytes"
 	"fmt"
 	"reflect"
 	"time"
@@ -49,7 +50,7 @@ func (e *encoder) EncodeNil()            { e.val = nil }
 func (e *encoder) EncodeBool(x bool)     { e.val = x }
 func (e *encoder) EncodeInt(x int64)     { e.val = x }
 func (e *encoder) EncodeUint(x uint64)   { e.val = int64(x) }
-func (e *encoder) EncodeBytes(x []byte)  { e.val = x }
+func (e *encoder) EncodeBytes(x []byte)  { e.val = bytes.Clone(x) }
 func (e *encoder) EncodeFloat(x float64) { e.val = x }
 func (e *encoder) EncodeString(x string) { e.val = x }
 func (e *encoder) ListIndex(int)         { panic("impossible") }
@@ -156,13 +157,15 @@ func (d decoder) AsFloat() (float64, bool) {
 	return f, ok
 }
 
+// AsBytes returns a copy, so the caller can't change the stored document.
 func (d decoder) AsBytes() ([]byte, bool) {
 	bs, ok := d.val.([]byte)
-	return bs, ok
+	return bytes.Clone(bs), ok
 }
 
+// AsInterface returns a copy, so the caller can't change the stored document.
 func (d decoder) AsInterface() (any, error) {
-	return d.val, nil
+	return copyValue(d.val), nil
 }
 
 func (d decoder) ListLen() (int, bool) {
