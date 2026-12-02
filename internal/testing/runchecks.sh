@@ -112,7 +112,7 @@ if [[ ${latest_go_version} -eq 1 ]]; then
   echo
   while read -r path || [[ -n "$path" ]]; do
     echo "Module: $path"
-    ( cd "$path" && "$rootdir"/internal/testing/check_mod_tidy.sh && echo "  OK" ) || { echo "*** GoCDK presubmit failure: please run ./internal/testing/gomodcleanup.sh" && tidy_result=1; }
+    ( cd "$path" && "$rootdir"/internal/testing/check_mod_tidy.sh && echo "  OK" ) || { echo "*** GoCDK presubmit failure: please run ./internal/testing/gomodcleanup.sh" && result=1; }
   done < <( sed -e '/^#/d' -e '/^$/d' allmodules | awk '{print $1}' )
   # The above filters out comments and empty lines from allmodules and only takes
   # the first (whitespace-separated) field from each line.
@@ -130,7 +130,7 @@ if [[ ${latest_go_version} -eq 1 ]]; then
   echo
   while read -r path || [[ -n "$path" ]]; do
     echo "Module: $path"
-    ( cd "$path" && wire diff ./... && echo "  OK" ) || { echo "*** GoCDK presubmit failure: wire diff found diffs!" && wire_result=1; }
+    ( cd "$path" && wire diff ./... && echo "  OK" ) || { echo "*** GoCDK presubmit failure: wire diff found diffs!" && result=1; }
   done < <( sed -e '/^#/d' -e '/^$/d' allmodules | awk '{print $1}' )
   # The above filters out comments and empty lines from allmodules and only takes
   # the first (whitespace-separated) field from each line.
