@@ -556,14 +556,14 @@ func NewDefaultClient(svcURL ServiceURL, containerName ContainerName) (*containe
 // https://godoc.org/github.com/Azure/azure-storage-blob-go/azblob
 // for more details.
 func OpenBucket(ctx context.Context, client *container.Client, opts *Options) (*blob.Bucket, error) {
-	b, err := openBucket(ctx, client, opts)
+	b, err := openBucket(client, opts)
 	if err != nil {
 		return nil, err
 	}
 	return blob.NewBucket(b), nil
 }
 
-func openBucket(ctx context.Context, client *container.Client, opts *Options) (*bucket, error) {
+func openBucket(client *container.Client, opts *Options) (*bucket, error) {
 	if client == nil {
 		return nil, errors.New("azureblob.OpenBucket: client is required")
 	}

@@ -279,7 +279,7 @@ type URLOpener struct {
 
 // OpenBucketURL opens the GCS bucket with the same name as the URL's host.
 func (o *URLOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.Bucket, error) {
-	opts, client, params, err := o.forParams(ctx, u.Query())
+	opts, client, params, err := o.forParams(u.Query())
 	if err != nil {
 		return nil, fmt.Errorf("open bucket %v: %w", u, err)
 	}
@@ -327,7 +327,7 @@ type urlParams struct {
 	anonymous bool
 }
 
-func (o *URLOpener) forParams(ctx context.Context, q url.Values) (*Options, *gcp.HTTPClient, urlParams, error) {
+func (o *URLOpener) forParams(q url.Values) (*Options, *gcp.HTTPClient, urlParams, error) {
 	var params urlParams
 	for k := range q {
 		if k != "access_id" && k != "private_key_path" && k != "anonymous" && k != "universe_domain" && k != "grpc" && k != "zonal" {

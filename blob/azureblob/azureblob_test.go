@@ -146,7 +146,7 @@ func (h *harness) MakeDriver(ctx context.Context) (driver.Bucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	return openBucket(ctx, client, nil)
+	return openBucket(client, nil)
 }
 
 func (h *harness) MakeDriverForNonexistentBucket(ctx context.Context) (driver.Bucket, error) {
@@ -154,7 +154,7 @@ func (h *harness) MakeDriverForNonexistentBucket(ctx context.Context) (driver.Bu
 	if err != nil {
 		return nil, err
 	}
-	return openBucket(ctx, client, nil)
+	return openBucket(client, nil)
 }
 
 func (*harness) SupportsCopy() bool               { return true }
