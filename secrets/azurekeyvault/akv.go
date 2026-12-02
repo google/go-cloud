@@ -27,8 +27,10 @@
 //
 // # As
 //
-// azurekeyvault exposes the following type for As:
+// azurekeyvault exposes the following types for As:
 // - Error: *azcore.ResponseError.
+// - EncryptOptions.BeforeEncrypt: *azkeys.KeyOperationParameters
+// - DecryptOptions.BeforeDecrypt: *azkeys.KeyOperationParameters
 package azurekeyvault
 
 import (
@@ -49,6 +51,7 @@ import (
 	"gocloud.dev/internal/gcerr"
 	"gocloud.dev/internal/useragent"
 	"gocloud.dev/secrets"
+	"gocloud.dev/secrets/driver"
 )
 
 // Map of HTTP Status Code to go-cloud ErrorCode
@@ -221,11 +224,25 @@ func openKeeper(clientMaker ClientMakerT, keyID string, opts *KeeperOptions) (*k
 }
 
 // Encrypt encrypts the plaintext into a ciphertext.
-func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) {
-	keyOpsResult, err := k.client.Encrypt(ctx, k.keyName, k.keyVersion, azkeys.KeyOperationParameters{
-		Algorithm: &k.options.Algorithm,
+func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.EncryptOptions) ([]byte, error) {
+	alg := k.options.Algorithm
+	params := azkeys.KeyOperationParameters{
+		Algorithm: &alg,
 		Value:     plaintext,
-	}, k.options.EncryptOptions)
+	}
+	if opts.BeforeEncrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**azkeys.KeyOperationParameters); ok {
+				*p = &params
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeEncrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	keyOpsResult, err := k.client.Encrypt(ctx, k.keyName, k.keyVersion, params, k.options.EncryptOptions)
 	if err != nil {
 		return nil, err
 	}
@@ -233,11 +250,25 @@ func (k *keeper) Encrypt(ctx context.Context, plaintext []byte) ([]byte, error) 
 }
 
 // Decrypt decrypts the ciphertext into a plaintext.
-func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error) {
-	keyOpsResult, err := k.client.Decrypt(ctx, k.keyName, k.keyVersion, azkeys.KeyOperationParameters{
-		Algorithm: &k.options.Algorithm,
+func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.DecryptOptions) ([]byte, error) {
+	alg := k.options.Algorithm
+	params := azkeys.KeyOperationParameters{
+		Algorithm: &alg,
 		Value:     ciphertext,
-	}, k.options.DecryptOptions)
+	}
+	if opts.BeforeDecrypt != nil {
+		asFunc := func(i any) bool {
+			if p, ok := i.(**azkeys.KeyOperationParameters); ok {
+				*p = &params
+				return true
+			}
+			return false
+		}
+		if err := opts.BeforeDecrypt(asFunc); err != nil {
+			return nil, err
+		}
+	}
+	keyOpsResult, err := k.client.Decrypt(ctx, k.keyName, k.keyVersion, params, k.options.DecryptOptions)
 	if err != nil {
 		return nil, err
 	}

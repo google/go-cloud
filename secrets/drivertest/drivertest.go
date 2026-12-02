@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"gocloud.dev/internal/testing/setup"
 	"gocloud.dev/secrets"
 	"gocloud.dev/secrets/driver"
 )
@@ -44,12 +45,20 @@ type HarnessMaker func(ctx context.Context, t *testing.T) (Harness, error)
 
 // AsTest represents a test of As functionality.
 // The conformance test:
-// 1. Tries to decrypt malformed message, and calls ErrorCheck with the error.
+//  1. Tries to decrypt a malformed message using BeforeDecrypt as a DecryptOption, and calls
+//     ErrorCheck with the error.
+//  2. In record mode only, encrypts a test message using BeforeEncrypt as an EncryptOption.
 type AsTest interface {
 	// Name returns a descriptive name for the test.
 	Name() string
 	// ErrorCheck is called to allow verification of Keeper.ErrorAs.
 	ErrorCheck(k *secrets.Keeper, err error) error
+	// BeforeEncrypt will be passed directly to EncryptOptions as part of
+	// encrypting a test message.
+	BeforeEncrypt(as func(any) bool) error
+	// BeforeDecrypt will be passed directly to DecryptOptions as part of
+	// decrypting a test message.
+	BeforeDecrypt(as func(any) bool) error
 }
 
 type verifyAsFailsOnNil struct{}
@@ -65,6 +74,20 @@ func (v verifyAsFailsOnNil) ErrorCheck(k *secrets.Keeper, err error) (ret error)
 		}
 	}()
 	k.ErrorAs(err, nil)
+	return nil
+}
+
+func (v verifyAsFailsOnNil) BeforeEncrypt(as func(any) bool) error {
+	if as(nil) {
+		return errors.New("want BeforeEncrypt's As to return false when passed nil")
+	}
+	return nil
+}
+
+func (v verifyAsFailsOnNil) BeforeDecrypt(as func(any) bool) error {
+	if as(nil) {
+		return errors.New("want BeforeDecrypt's As to return false when passed nil")
+	}
 	return nil
 }
 
@@ -90,6 +113,12 @@ func RunConformanceTests(t *testing.T, newHarness HarnessMaker, asTests []AsTest
 	})
 	t.Run("TestDecryptMalformedError", func(t *testing.T) {
 		testDecryptMalformedError(t, newHarness)
+	})
+	t.Run("TestBeforeEncrypt", func(t *testing.T) {
+		testBeforeEncrypt(t, newHarness)
+	})
+	t.Run("TestBeforeDecrypt", func(t *testing.T) {
+		testBeforeDecrypt(t, newHarness)
 	})
 	asTests = append(asTests, verifyAsFailsOnNil{})
 	t.Run("TestAs", func(t *testing.T) {
@@ -312,11 +341,121 @@ func testAs(t *testing.T, newHarness HarnessMaker, tc AsTest) {
 	keeper := secrets.NewKeeper(drv)
 	defer closeWithErrorCheck(t, keeper)
 
-	_, gotErr := keeper.Decrypt(ctx, []byte("malformed cipher message"))
+	_, gotErr := keeper.DecryptWithOptions(ctx, []byte("malformed cipher message"), &secrets.DecryptOptions{
+		BeforeDecrypt: tc.BeforeDecrypt,
+	})
 	if gotErr == nil {
 		t.Error("Got nil, want decrypt error")
 	}
 	if err := tc.ErrorCheck(keeper, gotErr); err != nil {
 		t.Error(err)
+	}
+
+	// Encrypt a test message, using the provided callback.
+	// TODO(issue #3873): Remove the setup.Record check once goldens are updated.
+	if *setup.Record {
+		_, err = keeper.EncryptWithOptions(ctx, []byte("I'm a secret message!"), &secrets.EncryptOptions{
+			BeforeEncrypt: tc.BeforeEncrypt,
+		})
+		if err != nil {
+			t.Error(err)
+		}
+	}
+}
+
+// testBeforeEncrypt tests that BeforeEncrypt is called exactly once for a
+// successful encrypt, and that an error returned from it aborts the encrypt.
+func testBeforeEncrypt(t *testing.T, newHarness HarnessMaker) {
+	t.Helper()
+	// TODO(issue #3873): Remove the setup.Record check once goldens are updated.
+	if !*setup.Record {
+		t.Skip("replaying is not yet supported; run with -record")
+	}
+
+	ctx := context.Background()
+	harness, err := newHarness(ctx, t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer harness.Close()
+
+	drv, _, err := harness.MakeDriver(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper := secrets.NewKeeper(drv)
+	defer closeWithErrorCheck(t, keeper)
+
+	msg := []byte("I'm a secret message!")
+
+	// BeforeEncrypt must be called exactly once for a successful encrypt.
+	calls := 0
+	_, err = keeper.EncryptWithOptions(ctx, msg, &secrets.EncryptOptions{
+		BeforeEncrypt: func(func(any) bool) error { calls++; return nil },
+	})
+	if err != nil {
+		t.Errorf("EncryptWithOptions got unexpected error: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("BeforeEncrypt called %d times, want 1", calls)
+	}
+
+	// An error returned from BeforeEncrypt aborts the encrypt and propagates.
+	wantErr := errors.New("BeforeEncrypt failed")
+	_, err = keeper.EncryptWithOptions(ctx, msg, &secrets.EncryptOptions{
+		BeforeEncrypt: func(func(any) bool) error { return wantErr },
+	})
+	if !errors.Is(err, wantErr) {
+		t.Errorf("EncryptWithOptions with failing BeforeEncrypt got %v, want %v", err, wantErr)
+	}
+}
+
+// testBeforeDecrypt tests that BeforeDecrypt is called exactly once for a
+// successful decrypt, and that an error returned from it aborts the decrypt.
+func testBeforeDecrypt(t *testing.T, newHarness HarnessMaker) {
+	t.Helper()
+	// TODO(issue #3873): Remove the setup.Record check once goldens are updated.
+	if !*setup.Record {
+		t.Skip("replaying is not yet supported; run with -record")
+	}
+
+	ctx := context.Background()
+	harness, err := newHarness(ctx, t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer harness.Close()
+
+	drv, _, err := harness.MakeDriver(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper := secrets.NewKeeper(drv)
+	defer closeWithErrorCheck(t, keeper)
+
+	encryptedMsg, err := keeper.Encrypt(ctx, []byte("I'm a secret message!"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// BeforeDecrypt must be called exactly once for a successful decrypt.
+	calls := 0
+	_, err = keeper.DecryptWithOptions(ctx, encryptedMsg, &secrets.DecryptOptions{
+		BeforeDecrypt: func(func(any) bool) error { calls++; return nil },
+	})
+	if err != nil {
+		t.Errorf("DecryptWithOptions got unexpected error: %v", err)
+	}
+	if calls != 1 {
+		t.Errorf("BeforeDecrypt called %d times, want 1", calls)
+	}
+
+	// An error returned from BeforeDecrypt aborts the decrypt and propagates.
+	wantErr := errors.New("BeforeDecrypt failed")
+	_, err = keeper.DecryptWithOptions(ctx, encryptedMsg, &secrets.DecryptOptions{
+		BeforeDecrypt: func(func(any) bool) error { return wantErr },
+	})
+	if !errors.Is(err, wantErr) {
+		t.Errorf("DecryptWithOptions with failing BeforeDecrypt got %v, want %v", err, wantErr)
 	}
 }

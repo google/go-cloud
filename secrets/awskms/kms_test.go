@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"testing"
 
@@ -139,6 +140,22 @@ func (v verifyAs) ErrorCheck(k *secrets.Keeper, err error) error {
 	return nil
 }
 
+func (v verifyAs) BeforeEncrypt(as func(any) bool) error {
+	var in *kms.EncryptInput
+	if !as(&in) {
+		return errors.New("BeforeEncrypt.As failed")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeDecrypt(as func(any) bool) error {
+	var in *kms.DecryptInput
+	if !as(&in) {
+		return errors.New("BeforeDecrypt.As failed")
+	}
+	return nil
+}
+
 // KMS-specific tests.
 
 func TestEncryptionContext(t *testing.T) {
@@ -215,5 +232,149 @@ func TestOpenKeeper(t *testing.T) {
 				t.Errorf("%s: got error during close: %v", test.URL, err)
 			}
 		}
+	}
+}
+
+func TestEncryptionContextWithOptions(t *testing.T) {
+	// TODO(issue #3873): Remove the setup.Record check once goldens are updated.
+	if !*setup.Record {
+		t.Skip("replaying is not yet supported; run with -record against a real account")
+	}
+	ctx := context.Background()
+	h, err := newHarness(ctx, t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	client := h.(*harness).client
+
+	beforeEncrypt := func(v string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var in *kms.EncryptInput
+			if !as(&in) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			if in.EncryptionContext == nil {
+				in.EncryptionContext = map[string]string{}
+			}
+			in.EncryptionContext["record"] = v
+			return nil
+		}
+	}
+	beforeDecrypt := func(v string) func(func(any) bool) error {
+		return func(as func(any) bool) error {
+			var in *kms.DecryptInput
+			if !as(&in) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			if in.EncryptionContext == nil {
+				in.EncryptionContext = map[string]string{}
+			}
+			in.EncryptionContext["record"] = v
+			return nil
+		}
+	}
+
+	tests := []struct {
+		KeeperContext  string
+		EncryptContext string
+		DecryptContext string
+		WantErr        bool
+	}{
+		// OK.
+		{"", "record-1", "record-1", false},
+		// Different context.
+		{"", "record-1", "record-2", true},
+		// Context on encrypt only.
+		{"", "record-1", "", true},
+		// Context on decrypt only.
+		{"", "", "record-1", true},
+		// OK, keeper context only.
+		{"keeper", "", "", false},
+		// OK, per-call context overrides the keeper context.
+		{"keeper", "record-1", "record-1", false},
+		// Per-call context overrides the keeper context on encrypt only.
+		{"keeper", "record-1", "", true},
+		// Per-call context overrides the keeper context on decrypt only.
+		{"keeper", "", "record-1", true},
+	}
+	secret := []byte("a secret")
+	for _, test := range tests {
+		var keeperOpts *KeeperOptions
+		if test.KeeperContext != "" {
+			keeperOpts = &KeeperOptions{EncryptionContext: map[string]string{"record": test.KeeperContext}}
+		}
+		k := OpenKeeper(client, keyID1, keeperOpts)
+		defer closeWithErrorCheck(t, k)
+
+		var encryptOpts *secrets.EncryptOptions
+		if test.EncryptContext != "" {
+			encryptOpts = &secrets.EncryptOptions{BeforeEncrypt: beforeEncrypt(test.EncryptContext)}
+		}
+		encryptedSecret, err := k.EncryptWithOptions(ctx, secret, encryptOpts)
+		if err != nil {
+			t.Fatalf("%+v: failed to encrypt: %v", test, err)
+		}
+
+		var decryptOpts *secrets.DecryptOptions
+		if test.DecryptContext != "" {
+			decryptOpts = &secrets.DecryptOptions{BeforeDecrypt: beforeDecrypt(test.DecryptContext)}
+		}
+		got, err := k.DecryptWithOptions(ctx, encryptedSecret, decryptOpts)
+		if (err != nil) != test.WantErr {
+			t.Errorf("%+v: got error %v, want error %v", test, err, test.WantErr)
+		}
+		if err == nil && string(got) != string(secret) {
+			t.Errorf("%+v: got %q, want %q", test, got, secret)
+		}
+	}
+}
+
+func TestEncryptionContextIsCopied(t *testing.T) {
+	ctx := context.Background()
+	encryptionContext := map[string]string{"record": "keeper"}
+	k := OpenKeeper(nil, keyID1, &KeeperOptions{EncryptionContext: encryptionContext})
+	defer closeWithErrorCheck(t, k)
+	errStop := errors.New("stop before sending")
+
+	_, err := k.EncryptWithOptions(ctx, []byte("a secret"), &secrets.EncryptOptions{
+		BeforeEncrypt: func(as func(any) bool) error {
+			var in *kms.EncryptInput
+			if !as(&in) {
+				return errors.New("BeforeEncrypt.As failed")
+			}
+			in.EncryptionContext["record"] = "X"
+			return errStop
+		},
+	})
+	if !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	if got := encryptionContext["record"]; got != "keeper" {
+		t.Errorf("BeforeEncrypt changed the keeper EncryptionContext to %q", got)
+	}
+
+	_, err = k.DecryptWithOptions(ctx, []byte("ciphertext"), &secrets.DecryptOptions{
+		BeforeDecrypt: func(as func(any) bool) error {
+			var in *kms.DecryptInput
+			if !as(&in) {
+				return errors.New("BeforeDecrypt.As failed")
+			}
+			in.EncryptionContext["record"] = "X"
+			return errStop
+		},
+	})
+	if !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	if got := encryptionContext["record"]; got != "keeper" {
+		t.Errorf("BeforeDecrypt changed the keeper EncryptionContext to %q", got)
+	}
+}
+
+func closeWithErrorCheck(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("failed to Close: %v", err)
 	}
 }

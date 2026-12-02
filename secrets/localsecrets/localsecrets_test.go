@@ -66,6 +66,22 @@ func (v verifyAs) ErrorCheck(k *secrets.Keeper, err error) error {
 	return nil
 }
 
+func (v verifyAs) BeforeEncrypt(as func(any) bool) error {
+	var s string
+	if as(&s) {
+		return errors.New("BeforeEncrypt.As expected to fail")
+	}
+	return nil
+}
+
+func (v verifyAs) BeforeDecrypt(as func(any) bool) error {
+	var s string
+	if as(&s) {
+		return errors.New("BeforeDecrypt.As expected to fail")
+	}
+	return nil
+}
+
 func TestSmallData(t *testing.T) {
 	key, err := NewRandomKey()
 	if err != nil {
