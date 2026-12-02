@@ -441,7 +441,7 @@ func TestUnexpectedResponse(t *testing.T) {
 				t.Errorf("Decrypt: got error %v, want one containing %q", err, test.want)
 			}
 		})
-  }
+    }
 }
 
 func TestBeforeEncryptChangesAreSent(t *testing.T) {
