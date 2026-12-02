@@ -17,6 +17,7 @@ package gcppubsubv2
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"path"
 	"strings"
 	"sync/atomic"
@@ -396,7 +397,7 @@ func TestOpenTopicFromURL(t *testing.T) {
 		// OK, short form.
 		{"gcppubsubv2://myproject/mytopic", false},
 		// OK, long form.
-		{"gcppubsubv2://projects/myproject/topic/mytopic", false},
+		{"gcppubsubv2://projects/myproject/topics/mytopic", false},
 		// Invalid parameter.
 		{"gcppubsubv2://myproject/mytopic?param=value", true},
 		// Valid max_send_batch_size
@@ -451,6 +452,85 @@ func TestOpenSubscriptionFromURL(t *testing.T) {
 			shutdownSubscription(ctx, t, sub)
 		}
 	}
+}
+
+// TestOpenWithFullPath checks that a full topic or subscription path uses the
+// project in the path, both in URLs and in Open*ByPath.
+func TestOpenWithFullPath(t *testing.T) {
+	ctx := context.Background()
+	srv := pstest.NewServer()
+	defer func() { _ = srv.Close() }()
+	conn, err := grpc.NewClient(srv.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	// The client is for project "other", but the topic and subscription are in "p".
+	client, err := Client(ctx, "other", conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	const topicPath, subPath = "projects/p/topics/t", "projects/p/subscriptions/s"
+	if _, err := client.TopicAdminClient.CreateTopic(ctx, &pubsubpb.Topic{Name: topicPath}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.SubscriptionAdminClient.CreateSubscription(ctx, &pubsubpb.Subscription{Name: subPath, Topic: topicPath}); err != nil {
+		t.Fatal(err)
+	}
+
+	sendReceive := func(t *testing.T, topic *pubsub.Topic, sub *pubsub.Subscription) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		want := t.Name()
+		if err := topic.Send(ctx, &pubsub.Message{Body: []byte(want)}); err != nil {
+			t.Fatalf("Send: %v", err)
+		}
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatalf("Receive: %v", err)
+		}
+		m.Ack()
+		if got := string(m.Body); got != want {
+			t.Errorf("got body %q, want %q", got, want)
+		}
+	}
+
+	t.Run("URL", func(t *testing.T) {
+		opener := &URLOpener{Conn: conn}
+		topicURL, err := url.Parse("gcppubsubv2://" + topicPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		topic, err := opener.OpenTopicURL(ctx, topicURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shutdownTopic(ctx, t, topic)
+		subURL, err := url.Parse("gcppubsubv2://" + subPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub, err := opener.OpenSubscriptionURL(ctx, subURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shutdownSubscription(ctx, t, sub)
+		sendReceive(t, topic, sub)
+	})
+	t.Run("ByPath", func(t *testing.T) {
+		topic, err := OpenTopicByPath(client, topicPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shutdownTopic(ctx, t, topic)
+		sub, err := OpenSubscriptionByPath(client, subPath, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer shutdownSubscription(ctx, t, sub)
+		sendReceive(t, topic, sub)
+	})
 }
 
 func TestShutdownNacksBufferedMessages(t *testing.T) {
