@@ -16,6 +16,7 @@ package awsdynamodb
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -717,5 +718,49 @@ func TestBatchGetUnprocessedKeysSlowProgress(t *testing.T) {
 		if errs[i] != nil || d["V"] != fmt.Sprintf("v%d", i+1) {
 			t.Errorf("Get %d: got %v, error %v; want V v%d", i, d, errs[i], i+1)
 		}
+	}
+}
+
+// Binary keys must work like other keys instead of panicking.
+func TestBytesKeys(t *testing.T) {
+	ctx := context.Background()
+	b64 := base64.StdEncoding.EncodeToString
+	f := newFakeDB(t, "pk", "sk")
+	f.put(map[string]any{"pk": attr{"B": b64([]byte{1, 2})}, "sk": attr{"B": b64([]byte{3})}, "V": str("a")})
+	f.put(map[string]any{"pk": attr{"B": b64([]byte{1, 2})}, "sk": attr{"B": b64([]byte{4})}, "V": str("b")})
+	f.put(map[string]any{"pk": str("\x01\x02"), "sk": attr{"B": b64([]byte{3})}, "V": str("s")})
+	coll := openFake(t, f, "pk", "sk")
+
+	type id []byte
+	a := map[string]any{"pk": []byte{1, 2}, "sk": []byte{3}}
+	b := map[string]any{"pk": id{1, 2}, "sk": []byte{4}}
+	if err := coll.Actions().Get(a).Get(b).Do(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a["V"] != "a" || b["V"] != "b" {
+		t.Errorf("got %v and %v, want V a and V b", a, b)
+	}
+
+	// The same bytes are the same key.
+	err := coll.Actions().Get(map[string]any{"pk": []byte{1, 2}, "sk": []byte{3}}).
+		Get(map[string]any{"pk": []byte{1, 2}, "sk": []byte{3}}).Do(ctx)
+	if gcerrors.Code(err) != gcerrors.InvalidArgument || !strings.Contains(err.Error(), "duplicate key in action list: [[1 2] [3]]") {
+		t.Errorf("same key twice: got %v, want a duplicate key error", err)
+	}
+
+	// A string with the same bytes is a different key.
+	a = map[string]any{"pk": []byte{1, 2}, "sk": []byte{3}}
+	s := map[string]any{"pk": "\x01\x02", "sk": []byte{3}}
+	if err := coll.Actions().Get(a).Get(s).Do(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a["V"] != "a" || s["V"] != "s" {
+		t.Errorf("got %v and %v, want V a and V s", a, s)
+	}
+
+	// A key that can't be compared is an error.
+	err = coll.Get(ctx, map[string]any{"pk": []int{1}, "sk": []byte{3}})
+	if gcerrors.Code(err) != gcerrors.InvalidArgument || !strings.Contains(err.Error(), `key field "pk"`) {
+		t.Errorf("[]int key: got %v, want InvalidArgument naming pk", err)
 	}
 }
