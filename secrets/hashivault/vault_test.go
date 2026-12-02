@@ -437,7 +437,7 @@ func TestUnexpectedResponse(t *testing.T) {
 			if _, err := k.Encrypt(context.Background(), []byte("hello"), &driver.EncryptOptions{}); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("Encrypt: got error %v, want one containing %q", err, test.want)
 			}
-			if _, err := k.Decrypt(context.Background(), []byte("vault:v1:abc"), &driver.EncryptOptions{}); err == nil || !strings.Contains(err.Error(), test.want) {
+			if _, err := k.Decrypt(context.Background(), []byte("vault:v1:abc"), &driver.DecryptOptions{}); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Errorf("Decrypt: got error %v, want one containing %q", err, test.want)
 			}
 		})
