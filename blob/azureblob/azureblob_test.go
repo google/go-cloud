@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -73,6 +74,13 @@ type harness struct {
 	clientFn   func(bucketName string) (*container.Client, error)
 	closer     func()
 	httpClient *http.Client
+}
+
+func closeWithErrorCheck(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("failed to close: %v", err)
+	}
 }
 
 func newHarness(ctx context.Context, t *testing.T) (drivertest.Harness, error) {
@@ -336,11 +344,7 @@ func TestOpenBucket(t *testing.T) {
 			// Create portable type.
 			b, err := OpenBucket(ctx, client, nil)
 			if b != nil {
-				defer func(b *blob.Bucket) {
-					if err := b.Close(); err != nil {
-						t.Errorf("failed to Close: %v", err)
-					}
-				}(b)
+				defer closeWithErrorCheck(t, b)
 			}
 			if (err != nil) != test.wantErr {
 				t.Errorf("got err %v want error %v", err, test.wantErr)
@@ -380,11 +384,7 @@ func TestWriterCloseCommitError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func(b *blob.Bucket) {
-		if err := b.Close(); err != nil {
-			t.Errorf("failed to Close: %v", err)
-		}
-	}(b)
+	defer closeWithErrorCheck(t, b)
 
 	// Write a blob with IfNotExist set: the server accepts the body, then
 	// fails the commit, so the error can only surface from Close.
@@ -813,11 +813,7 @@ func TestOpenBucketFromURL(t *testing.T) {
 	for _, test := range tests {
 		b, err := blob.OpenBucket(ctx, test.URL)
 		if b != nil {
-			defer func(b *blob.Bucket) {
-				if err := b.Close(); err != nil {
-					t.Errorf("failed to Close: %v", err)
-				}
-			}(b)
+			defer closeWithErrorCheck(t, b)
 		}
 		if (err != nil) != test.WantErr {
 			t.Errorf("%s: got error %v, want error %v", test.URL, err, test.WantErr)
@@ -877,7 +873,7 @@ func TestZeroLengthReadClosesBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = b.Close() }()
+	defer closeWithErrorCheck(t, b)
 
 	r, err := b.NewRangeReader(ctx, "mykey", 0, 0, nil)
 	if err != nil {
@@ -888,5 +884,119 @@ func TestZeroLengthReadClosesBody(t *testing.T) {
 	}
 	if got := rt.closed.Load(); got != 1 {
 		t.Errorf("closed %d response bodies, want 1", got)
+	}
+}
+
+func TestConfigureHTTPTransport(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "myaccount")
+	t.Setenv("AZURE_STORAGE_KEY", "")
+	t.Setenv("AZURE_STORAGE_SAS_TOKEN", "sv=2020-02-10")
+	t.Setenv("AZURE_STORAGE_CONNECTION_STRING", "")
+	t.Setenv("AZURE_STORAGEBLOB_CONNECTIONSTRING", "")
+
+	var configured, dials atomic.Int32
+	var gotScheme string
+	var gotMaxIdle int
+	mux := new(blob.URLMux)
+	mux.RegisterBucket(Scheme, new(lazyOpener))
+	mux.SetOptions(&blob.URLOpenerOptions{
+		ConfigureHTTPTransport: func(scheme string, tr *http.Transport) {
+			configured.Add(1)
+			gotScheme = scheme
+			gotMaxIdle = tr.MaxIdleConnsPerHost
+			tr.MaxIdleConnsPerHost = 64
+			dial := tr.DialContext
+			tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials.Add(1)
+				return dial(ctx, network, addr)
+			}
+		},
+	})
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Open two buckets to check they share the transport.
+	for _, name := range []string{"container1", "container2"} {
+		b, err := mux.OpenBucket(ctx, "azblob://"+name+"?localemu=true&protocol=http&domain="+srvURL.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeWithErrorCheck(t, b)
+		// The server answers 404; only the request path matters here.
+		_, _ = b.Exists(ctx, "key")
+	}
+
+	if got := configured.Load(); got != 1 {
+		t.Errorf("ConfigureHTTPTransport called %d times, want 1", got)
+	}
+	if gotScheme != Scheme {
+		t.Errorf("ConfigureHTTPTransport got scheme %q, want %q", gotScheme, Scheme)
+	}
+	if want := http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost; gotMaxIdle != want {
+		t.Errorf("transport passed to ConfigureHTTPTransport has MaxIdleConnsPerHost %d, want http.DefaultTransport's %d", gotMaxIdle, want)
+	}
+	if got := http.DefaultTransport.(*http.Transport).MaxIdleConnsPerHost; got == 64 {
+		t.Error("http.DefaultTransport was modified")
+	}
+	if got := requests.Load(); got < 2 {
+		t.Errorf("server got %d requests, want at least 2", got)
+	}
+	if dials.Load() == 0 {
+		t.Error("requests did not go through the configured transport")
+	}
+}
+
+// wrappedTransport is an http.RoundTripper that is not an *http.Transport.
+type wrappedTransport struct{ http.RoundTripper }
+
+func TestConfigureHTTPTransportNotHTTPTransport(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	t.Setenv("AZURE_STORAGE_ACCOUNT", "myaccount")
+	t.Setenv("AZURE_STORAGE_KEY", "")
+	t.Setenv("AZURE_STORAGE_SAS_TOKEN", "sv=2020-02-10")
+	t.Setenv("AZURE_STORAGE_CONNECTION_STRING", "")
+	t.Setenv("AZURE_STORAGEBLOB_CONNECTIONSTRING", "")
+
+	orig := http.DefaultTransport
+	http.DefaultTransport = wrappedTransport{orig}
+	t.Cleanup(func() { http.DefaultTransport = orig })
+
+	opener := new(lazyOpener)
+	mux := new(blob.URLMux)
+	mux.RegisterBucket(Scheme, opener)
+	mux.SetOptions(&blob.URLOpenerOptions{
+		ConfigureHTTPTransport: func(string, *http.Transport) {
+			t.Error("ConfigureHTTPTransport called, want it skipped")
+		},
+	})
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	b, err := mux.OpenBucket(ctx, "azblob://container?localemu=true&protocol=http&domain="+srvURL.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, b)
+	// The server answers 404; only the request path matters here.
+	_, _ = b.Exists(ctx, "key")
+	if requests.Load() == 0 {
+		t.Error("server got no requests, want the Azure SDK's default transport to reach it")
 	}
 }

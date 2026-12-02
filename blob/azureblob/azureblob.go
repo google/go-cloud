@@ -56,6 +56,27 @@
 // To customize the URL opener, or for more details on the URL format,
 // see URLOpener.
 //
+// The default URL opener calls the URLOpenerOptions.ConfigureHTTPTransport
+// function set on blob.DefaultURLMux with the HTTP transport used for requests
+// to Azure Storage. The Azure SDK's own default transport is not exported, so
+// the transport starts as a clone of http.DefaultTransport, with Go's defaults
+// rather than the SDK's: for example, MaxIdleConnsPerHost is 2 instead of 10,
+// and there are no HTTP/2 health-check pings. Set the fields you need in the
+// function. If no function is set, the Azure SDK's default transport is used.
+// If http.DefaultTransport is not an *http.Transport (for example, because it
+// was replaced with a wrapper), the function is not called and the Azure SDK's
+// default transport is used.
+//
+// The default URL opener builds its client the first time it opens a bucket,
+// and reuses that client for every later bucket. As a result:
+//   - the function is called once, not once per bucket;
+//   - all buckets it opens share one transport, and so one connection pool;
+//   - options set with SetOptions after that first open have no effect, even
+//     for buckets opened later.
+//
+// A URLOpener you create ignores the function, since its MakeClient builds
+// the client.
+//
 // See https://gocloud.dev/concepts/urls/ for background information.
 //
 // # Escaping
@@ -407,6 +428,16 @@ type lazyOpener struct {
 func (o *lazyOpener) OpenBucketURL(ctx context.Context, u *url.URL) (*blob.Bucket, error) {
 	o.init.Do(func() {
 		credInfo := newCredInfoFromEnv()
+		if configure := blob.GetURLOpenerOptions(ctx).ConfigureHTTPTransport; configure != nil {
+			// Clone so that http.DefaultTransport is never modified. If it was
+			// replaced with a wrapper (for example, for tracing), there is no
+			// *http.Transport to configure, so keep the Azure SDK's default.
+			if base, ok := http.DefaultTransport.(*http.Transport); ok {
+				t := base.Clone()
+				configure(u.Scheme, t)
+				credInfo.Transport = &http.Client{Transport: t}
+			}
+		}
 		opts := NewDefaultServiceURLOptions()
 		o.opener = &URLOpener{
 			MakeClient:        credInfo.NewClient,
@@ -434,6 +465,10 @@ type credInfoT struct {
 
 	// For credTypeConnectionString
 	ConnectionString string
+
+	// Transport, if non-nil, sends the container client's HTTP requests
+	// instead of the Azure SDK default.
+	Transport policy.Transporter
 }
 
 func newCredInfoFromEnv() *credInfoT {
@@ -466,6 +501,9 @@ func (i *credInfoT) NewClient(svcURL ServiceURL, containerName ContainerName) (*
 	azClientOpts := &container.ClientOptions{}
 	azClientOpts.Telemetry = policy.TelemetryOptions{
 		ApplicationID: useragent.AzureUserAgentPrefix("blob"),
+	}
+	if i.Transport != nil {
+		azClientOpts.Transport = i.Transport
 	}
 
 	containerURL, err := url.JoinPath(string(svcURL), string(containerName))
