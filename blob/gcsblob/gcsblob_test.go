@@ -824,8 +824,6 @@ func TestPreconditions(t *testing.T) {
 }
 
 func TestURLOpenerForParams(t *testing.T) {
-	ctx := context.Background()
-
 	// Create a file for use as a dummy private key file.
 	privateKey := []byte("some content")
 	pkFile, err := os.CreateTemp("", "my-private-key")
@@ -1001,7 +999,7 @@ func TestURLOpenerForParams(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			o := &URLOpener{Options: test.currOpts}
-			got, gotClient, gotParams, err := o.forParams(ctx, test.query)
+			got, gotClient, gotParams, err := o.forParams(test.query)
 			if (err != nil) != test.wantErr {
 				t.Errorf("got err %v want error %v", err, test.wantErr)
 			}

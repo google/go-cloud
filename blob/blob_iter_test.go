@@ -35,7 +35,7 @@ func TestListIterator_All(t *testing.T) {
 		if dErr := download(&buf, nil); dErr != nil {
 			t.Errorf("failed to download %q: %v", obj.Key, dErr)
 		}
-		got[obj.Key] = string(buf.Bytes())
+		got[obj.Key] = buf.String()
 	}
 	if err := errFn(); err != nil {
 		t.Fatalf("iteration failed: %v", err)

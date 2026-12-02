@@ -257,7 +257,7 @@ func ExampleBucket_List() {
 		if err := download(&buf, nil /* default ReaderOptions */); err != nil {
 			log.Fatalf("download of %q failed: %v", obj.Key, err)
 		}
-		fmt.Printf("%s: %s\n", obj.Key, string(buf.Bytes()))
+		fmt.Printf("%s: %s\n", obj.Key, buf.String())
 	}
 	if err := errFn(); err != nil {
 		log.Fatalf("iteration failed: %v", err)
