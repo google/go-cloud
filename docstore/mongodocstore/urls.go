@@ -81,6 +81,8 @@ const Scheme = "mongo"
 // The following query parameters are supported:
 //
 //   - id_field (optional): the field name to use for the "_id" field.
+//   - revision_field (optional): the field name to use for the revision.
+//     If set, it overrides Options.RevisionField.
 type URLOpener struct {
 	// A Client is a MongoDB client that performs operations on the db, must be
 	// non-nil.
@@ -95,7 +97,11 @@ func (o *URLOpener) OpenCollectionURL(ctx context.Context, u *url.URL) (*docstor
 	q := u.Query()
 	idField := q.Get("id_field")
 	q.Del("id_field")
-	o.Options.RevisionField = q.Get("revision_field")
+	// Copy the options, so that URL parameters don't change o.
+	opts := o.Options
+	if revisionField := q.Get("revision_field"); revisionField != "" {
+		opts.RevisionField = revisionField
+	}
 	q.Del("revision_field")
 
 	for param := range q {
@@ -110,5 +116,5 @@ func (o *URLOpener) OpenCollectionURL(ctx context.Context, u *url.URL) (*docstor
 	if collName == "" {
 		return nil, fmt.Errorf("open collection %s: URL must have a non-empty Path (collection name)", u)
 	}
-	return OpenCollection(o.Client.Database(dbName).Collection(collName), idField, &o.Options)
+	return OpenCollection(o.Client.Database(dbName).Collection(collName), idField, &opts)
 }
