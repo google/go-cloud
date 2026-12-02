@@ -76,6 +76,13 @@ type harness struct {
 	httpClient *http.Client
 }
 
+func closeWithErrorCheck(t *testing.T, c io.Closer) {
+	t.Helper()
+	if err := c.Close(); err != nil {
+		t.Errorf("failed to close: %v", err)
+	}
+}
+
 func newHarness(ctx context.Context, t *testing.T) (drivertest.Harness, error) {
 	t.Helper()
 
@@ -337,11 +344,7 @@ func TestOpenBucket(t *testing.T) {
 			// Create portable type.
 			b, err := OpenBucket(ctx, client, nil)
 			if b != nil {
-				defer func(b *blob.Bucket) {
-					if err := b.Close(); err != nil {
-						t.Errorf("failed to Close: %v", err)
-					}
-				}(b)
+				defer closeWithErrorCheck(t, b)
 			}
 			if (err != nil) != test.wantErr {
 				t.Errorf("got err %v want error %v", err, test.wantErr)
@@ -381,11 +384,7 @@ func TestWriterCloseCommitError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func(b *blob.Bucket) {
-		if err := b.Close(); err != nil {
-			t.Errorf("failed to Close: %v", err)
-		}
-	}(b)
+	defer closeWithErrorCheck(t, b)
 
 	// Write a blob with IfNotExist set: the server accepts the body, then
 	// fails the commit, so the error can only surface from Close.
@@ -814,11 +813,7 @@ func TestOpenBucketFromURL(t *testing.T) {
 	for _, test := range tests {
 		b, err := blob.OpenBucket(ctx, test.URL)
 		if b != nil {
-			defer func(b *blob.Bucket) {
-				if err := b.Close(); err != nil {
-					t.Errorf("failed to Close: %v", err)
-				}
-			}(b)
+			defer closeWithErrorCheck(t, b)
 		}
 		if (err != nil) != test.WantErr {
 			t.Errorf("%s: got error %v, want error %v", test.URL, err, test.WantErr)
@@ -878,7 +873,7 @@ func TestZeroLengthReadClosesBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = b.Close() }()
+	defer closeWithErrorCheck(t, b)
 
 	r, err := b.NewRangeReader(ctx, "mykey", 0, 0, nil)
 	if err != nil {
@@ -935,7 +930,7 @@ func TestConfigureHTTPTransport(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer b.Close()
+		defer closeWithErrorCheck(t, b)
 		// The server answers 404; only the request path matters here.
 		_, _ = b.Exists(ctx, "key")
 	}
@@ -998,7 +993,7 @@ func TestConfigureHTTPTransportNotHTTPTransport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer b.Close()
+	defer closeWithErrorCheck(t, b)
 	// The server answers 404; only the request path matters here.
 	_, _ = b.Exists(ctx, "key")
 	if requests.Load() == 0 {
