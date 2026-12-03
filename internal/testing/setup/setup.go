@@ -73,7 +73,8 @@ func awsV2Config(ctx context.Context, region string, client *http.Client) (awsv2
 func NewRecordReplayClient(ctx context.Context, t *testing.T, rf func(r *httpreplay.Recorder)) (c *http.Client, cleanup func(), initState int64) {
 	t.Helper()
 
-	httpreplay.DebugHeaders()
+	// Uncomment to debug record/replay matching.
+	// httpreplay.DebugHeaders()
 	path := filepath.Join("testdata", t.Name()+".replay")
 	if *Record {
 		t.Logf("Recording into golden file %s", path)
