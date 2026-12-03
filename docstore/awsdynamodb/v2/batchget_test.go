@@ -46,6 +46,7 @@ type fakeDB struct {
 	keys    []string // key attribute names
 	maxResp int      // if > 0, the most items a BatchGetItem call returns; if < 0, it returns none
 	errAt   int      // if > 0, the number of the BatchGetItem call that fails
+	hangAt  int      // if > 0, the number of the BatchGetItem call that never answers
 	onCall  func(n int)
 
 	mu    sync.Mutex
@@ -146,10 +147,15 @@ func (f *fakeDB) serve(w http.ResponseWriter, r *http.Request) {
 			// DynamoDB returns items in no particular order.
 			slices.Reverse(responses[table])
 		}
-		errAt, onCall := f.errAt, f.onCall
+		errAt, hangAt, onCall := f.errAt, f.hangAt, f.onCall
 		f.mu.Unlock()
 		if onCall != nil {
 			onCall(n)
+		}
+		if n == hangAt {
+			// Wait for the client to give up, so it can't get a response.
+			<-r.Context().Done()
+			return
 		}
 		if n == errAt {
 			w.Header().Set("Content-Type", "application/x-amz-json-1.0")
@@ -643,7 +649,7 @@ func TestBatchGetUnprocessedKeysError(t *testing.T) {
 }
 
 // Retries stop when the context is done. Here it is canceled during the second
-// call, so only the items from the first call are returned.
+// call, which never answers, so only the items from the first call are returned.
 func TestBatchGetUnprocessedKeysCancel(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -651,6 +657,7 @@ func TestBatchGetUnprocessedKeysCancel(t *testing.T) {
 	f := newFakeDB(t, "id")
 	f.putN(10)
 	f.maxResp = 3
+	f.hangAt = 2
 	f.onCall = func(n int) {
 		if n == 2 {
 			cancel()
