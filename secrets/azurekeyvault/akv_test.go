@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -262,9 +263,10 @@ func (fakeCred) GetToken(context.Context, policy.TokenRequestOptions) (azcore.Ac
 	return azcore.AccessToken{Token: "t", ExpiresOn: time.Now().Add(time.Hour)}, nil
 }
 
-// algRecorder is a fake Key Vault that records the algorithm of each request.
+// algRecorder is a fake Key Vault that records the algorithm and operation of each request.
 type algRecorder struct {
 	algs []string
+	ops  []string
 }
 
 func (r *algRecorder) Do(req *http.Request) (*http.Response, error) {
@@ -279,6 +281,7 @@ func (r *algRecorder) Do(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	r.algs = append(r.algs, body.Alg)
+	r.ops = append(r.ops, path.Base(req.URL.Path))
 	resp.StatusCode = http.StatusOK
 	return resp, nil
 }
@@ -313,6 +316,56 @@ func TestURLAlgorithmAppliesToOneKeeper(t *testing.T) {
 	want := []string{"RSA1_5", "RSA-OAEP-256"}
 	if diff := cmp.Diff(want, rec.algs); diff != "" {
 		t.Errorf("encrypt algorithms (-want +got):\n%s", diff)
+	}
+}
+
+func TestKeyWrapAlgorithmsUseWrapKey(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		Alg     string
+		WantOps []string
+	}{
+		{"", []string{"encrypt", "decrypt"}},
+		{"RSA-OAEP-256", []string{"encrypt", "decrypt"}},
+		{"A256GCM", []string{"encrypt", "decrypt"}},
+		{"A128KW", []string{"wrapkey", "unwrapkey"}},
+		{"A192KW", []string{"wrapkey", "unwrapkey"}},
+		{"A256KW", []string{"wrapkey", "unwrapkey"}},
+		{"CKM_AES_KEY_WRAP", []string{"wrapkey", "unwrapkey"}},
+		{"CKM_AES_KEY_WRAP_PAD", []string{"wrapkey", "unwrapkey"}},
+	}
+	for _, test := range tests {
+		t.Run(test.Alg, func(t *testing.T) {
+			rec := &algRecorder{}
+			opener := &URLOpener{ClientMaker: func(uri string) (*azkeys.Client, error) {
+				return azkeys.NewClient(uri, fakeCred{}, &azkeys.ClientOptions{
+					ClientOptions:                        policy.ClientOptions{Transport: rec},
+					DisableChallengeResourceVerification: true,
+				})
+			}}
+			s := "azurekeyvault://mykeyvault.vault.azure.net/keys/mykey"
+			if test.Alg != "" {
+				s += "?algorithm=" + test.Alg
+			}
+			u, err := url.Parse(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			keeper, err := opener.OpenKeeperURL(ctx, u)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = keeper.Close() }()
+			if _, err := keeper.Encrypt(ctx, []byte("x")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := keeper.Decrypt(ctx, []byte("x")); err != nil {
+				t.Fatal(err)
+			}
+			if diff := cmp.Diff(test.WantOps, rec.ops); diff != "" {
+				t.Errorf("operations (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
@@ -411,11 +464,14 @@ func TestBeforeEncryptChangesAreSent(t *testing.T) {
 	tests := []struct {
 		Alg     azkeys.EncryptionAlgorithm
 		WantAlg string
+		WantOp  string
 	}{
 		// OK.
-		{azkeys.EncryptionAlgorithmRSA15, "RSA1_5"},
+		{azkeys.EncryptionAlgorithmRSA15, "RSA1_5", "encrypt"},
 		// No hook, so the keeper's algorithm is sent.
-		{"", "RSA-OAEP-256"},
+		{"", "RSA-OAEP-256", "encrypt"},
+		// A key wrap algorithm set by the hook is sent to WrapKey.
+		{azkeys.EncryptionAlgorithmA256KW, "A256KW", "wrapkey"},
 	}
 	for _, test := range tests {
 		var opts *secrets.EncryptOptions
@@ -427,6 +483,9 @@ func TestBeforeEncryptChangesAreSent(t *testing.T) {
 		}
 		if got := rec.algs[len(rec.algs)-1]; got != test.WantAlg {
 			t.Errorf("Alg %q: sent alg %q, want %q", test.Alg, got, test.WantAlg)
+		}
+		if got := rec.ops[len(rec.ops)-1]; got != test.WantOp {
+			t.Errorf("Alg %q: sent to %q, want %q", test.Alg, got, test.WantOp)
 		}
 	}
 }
