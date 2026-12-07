@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -655,5 +656,70 @@ func TestQueryResultMatchesFilter(t *testing.T) {
 	}
 	if got["n"] != int64(1) {
 		t.Errorf("query for n = 1 returned n = %v", got["n"])
+	}
+}
+
+func TestQueryNaN(t *testing.T) {
+	// NaN is not less than, equal to or greater than any number, so a
+	// document whose field is NaN matches no comparison on that field.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+	for _, doc := range []docmap{
+		{drivertest.KeyField: "nan", "x": math.NaN()},
+		{drivertest.KeyField: "three", "x": 3.0},
+	} {
+		if err := coll.Put(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, q := range []*docstore.Query{
+		coll.Query().Where("x", ">", 1),
+		coll.Query().Where("x", "<", 5.0),
+	} {
+		iter := q.Get(ctx)
+		var got []string
+		for {
+			doc := docmap{}
+			err := iter.Next(ctx, doc)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, doc[drivertest.KeyField].(string))
+		}
+		iter.Stop()
+		if want := []string{"three"}; !slices.Equal(got, want) {
+			t.Errorf("got %v, want %v", got, want)
+		}
+	}
+	// Sorting on a field that holds NaN returns every document.
+	iter := coll.Query().OrderBy("x", docstore.Ascending).Get(ctx)
+	n := 0
+	for {
+		err := iter.Next(ctx, docmap{})
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		n++
+	}
+	iter.Stop()
+	if n != 2 {
+		t.Errorf("OrderBy x: got %d documents, want 2", n)
+	}
+	// A NaN filter value matches nothing.
+	iter = coll.Query().Where("x", "<", math.NaN()).Get(ctx)
+	defer iter.Stop()
+	if err := iter.Next(ctx, docmap{}); err != io.EOF {
+		t.Errorf("x < NaN: got %v, want io.EOF", err)
 	}
 }

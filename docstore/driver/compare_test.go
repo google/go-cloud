@@ -89,3 +89,19 @@ func TestCompareNumbers(t *testing.T) {
 		}
 	}
 }
+
+func TestCompareNumbersNaN(t *testing.T) {
+	// NaN is not ordered with respect to any number, so CompareNumbers
+	// must return an error, not panic.
+	for _, test := range []struct{ in1, in2 any }{
+		{math.NaN(), 1},
+		{1, math.NaN()},
+		{math.NaN(), 1.0},
+		{float32(math.NaN()), int64(1)},
+		{math.NaN(), math.NaN()},
+	} {
+		if _, err := CompareNumbers(test.in1, test.in2); err == nil {
+			t.Errorf("CompareNumbers(%T(%[1]v), %T(%[2]v)): got nil error, want error", test.in1, test.in2)
+		}
+	}
+}
