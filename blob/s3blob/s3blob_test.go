@@ -38,6 +38,7 @@ import (
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/driver"
 	"gocloud.dev/blob/drivertest"
+	"gocloud.dev/gcerrors"
 	"gocloud.dev/internal/testing/setup"
 )
 
@@ -511,6 +512,28 @@ func TestRequestChecksumCalculation(t *testing.T) {
 		})
 	}
 
+}
+
+func TestErrorCode(t *testing.T) {
+	tests := []struct {
+		code string
+		want gcerrors.ErrorCode
+	}{
+		{"NoSuchKey", gcerrors.NotFound},
+		{"PreconditionFailed", gcerrors.FailedPrecondition},
+		{"ConditionalRequestConflict", gcerrors.FailedPrecondition},
+		{"AccessDenied", gcerrors.PermissionDenied},
+		{"InternalError", gcerrors.Unknown},
+	}
+	b := &bucket{}
+	for _, tc := range tests {
+		t.Run(tc.code, func(t *testing.T) {
+			err := &smithy.GenericAPIError{Code: tc.code}
+			if got := b.ErrorCode(err); got != tc.want {
+				t.Errorf("ErrorCode(%q) = %v, want %v", tc.code, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestToServerSideEncryptionType(t *testing.T) {
