@@ -796,6 +796,60 @@ func TestExtractBody(t *testing.T) {
 	}
 }
 
+func TestSQSReceiveRetry(t *testing.T) {
+	for _, tc := range []struct {
+		code      string
+		status    int
+		wantRetry bool
+	}{
+		{"ServiceUnavailable", http.StatusServiceUnavailable, true},
+		{"AccessDenied", http.StatusForbidden, false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			var receives atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+				if r.Header.Get("X-Amz-Target") != "AmazonSQS.ReceiveMessage" {
+					fmt.Fprint(w, `{}`)
+					return
+				}
+				if receives.Add(1) == 1 {
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"__type":%q}`, tc.code)
+					return
+				}
+				fmt.Fprint(w, `{"Messages":[{"MessageId":"id","ReceiptHandle":"receipt","Body":"recovered"}]}`)
+			}))
+			defer srv.Close()
+			client := sqs.New(sqs.Options{
+				Region:           region,
+				BaseEndpoint:     aws.String(srv.URL),
+				Credentials:      aws.AnonymousCredentials{},
+				RetryMaxAttempts: 1, // Only the subscription can retry the failed receive.
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			sub := OpenSubscription(ctx, client, srv.URL+"/q", nil)
+			defer shutdownSubscription(ctx, t, sub)
+			msg, err := sub.Receive(ctx)
+			if !tc.wantRetry {
+				var apiErr smithy.APIError
+				if !errors.As(err, &apiErr) || apiErr.ErrorCode() != tc.code {
+					t.Fatalf("Receive error = %v, want %s", err, tc.code)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg.Ack()
+			if got := string(msg.Body); got != "recovered" {
+				t.Errorf("received %q, want recovered", got)
+			}
+		})
+	}
+}
+
 // fakeSQS serves SendMessageBatch and, like SQS, rejects a request whose
 // messages add up to more than 1 MiB.
 type fakeSQS struct {
