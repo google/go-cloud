@@ -18,6 +18,7 @@ package driver
 
 import (
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"time"
@@ -44,6 +45,9 @@ func CompareTimes(t1, t2 time.Time) int {
 // like Go comparisons on those types. If one operand is integer and the other
 // is floating-point, CompareNumbers correctly compares the mathematical values
 // of the numbers, without loss of precision.
+//
+// CompareNumbers returns an error if either value is NaN, because NaN is not
+// ordered with respect to any number.
 func CompareNumbers(n1, n2 any) (int, error) {
 	v1, ok := n1.(reflect.Value)
 	if !ok {
@@ -72,6 +76,10 @@ func toBigFloat(x reflect.Value) (*big.Float, error) {
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		f.SetUint64(x.Uint())
 	case reflect.Float32, reflect.Float64:
+		// SetFloat64 panics on NaN.
+		if math.IsNaN(x.Float()) {
+			return nil, fmt.Errorf("%v is not comparable", x)
+		}
 		f.SetFloat64(x.Float())
 	default:
 		typ := "nil"
