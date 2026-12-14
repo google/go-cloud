@@ -100,7 +100,8 @@ const Scheme = "azurekeyvault"
 //
 // The "algorithm" query parameter sets the algorithm to use; see
 // https://docs.microsoft.com/en-us/rest/api/keyvault/encrypt/encrypt#jsonwebkeyencryptionalgorithm
-// for supported algorithms. It defaults to "RSA-OAEP-256".
+// for supported algorithms. It defaults to "RSA-OAEP-256". Use an AES key wrap
+// algorithm such as "A256KW" with a symmetric (oct-HSM) key.
 //
 // No other query parameters are supported.
 type URLOpener struct {
@@ -140,6 +141,9 @@ type keeper struct {
 type KeeperOptions struct {
 	// Algorithm sets the encryption algorithm used.
 	// Defaults to "RSA-OAEP-256".
+	// The AES key wrap algorithms (A128KW, A192KW, A256KW, CKM_AES_KEY_WRAP and
+	// CKM_AES_KEY_WRAP_PAD) use the WrapKey and UnwrapKey operations, as Key Vault
+	// only accepts them there; all other algorithms use Encrypt and Decrypt.
 	// See https://docs.microsoft.com/en-us/rest/api/keyvault/encrypt/encrypt#jsonwebkeyencryptionalgorithm
 	// for more details.
 	Algorithm azkeys.EncryptionAlgorithm
@@ -149,6 +153,18 @@ type KeeperOptions struct {
 
 	// DecryptOptions are passed through to Decrypt.
 	DecryptOptions *azkeys.DecryptOptions
+}
+
+func isKeyWrapAlgorithm(alg *azkeys.EncryptionAlgorithm) bool {
+	if alg == nil {
+		return false
+	}
+	switch *alg {
+	case azkeys.EncryptionAlgorithmA128KW, azkeys.EncryptionAlgorithmA192KW, azkeys.EncryptionAlgorithmA256KW,
+		azkeys.EncryptionAlgorithmCKMAESKEYWRAP, azkeys.EncryptionAlgorithmCKMAESKEYWRAPPAD:
+		return true
+	}
+	return false
 }
 
 // DefaultClientMaker returns a function that constructs a KeyVault Client.
@@ -242,6 +258,13 @@ func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.Enc
 			return nil, err
 		}
 	}
+	if isKeyWrapAlgorithm(params.Algorithm) {
+		wrapResult, err := k.client.WrapKey(ctx, k.keyName, k.keyVersion, params, nil)
+		if err != nil {
+			return nil, err
+		}
+		return wrapResult.Result, nil
+	}
 	keyOpsResult, err := k.client.Encrypt(ctx, k.keyName, k.keyVersion, params, k.options.EncryptOptions)
 	if err != nil {
 		return nil, err
@@ -267,6 +290,13 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.De
 		if err := opts.BeforeDecrypt(asFunc); err != nil {
 			return nil, err
 		}
+	}
+	if isKeyWrapAlgorithm(params.Algorithm) {
+		unwrapResult, err := k.client.UnwrapKey(ctx, k.keyName, k.keyVersion, params, nil)
+		if err != nil {
+			return nil, err
+		}
+		return unwrapResult.Result, nil
 	}
 	keyOpsResult, err := k.client.Decrypt(ctx, k.keyName, k.keyVersion, params, k.options.DecryptOptions)
 	if err != nil {
