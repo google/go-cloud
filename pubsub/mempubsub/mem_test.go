@@ -188,13 +188,21 @@ func TestShutdownRemovesSubscription(t *testing.T) {
 	// so the topic must stop storing messages for it.
 	ctx := context.Background()
 	pt := NewTopic()
-	defer pt.Shutdown(ctx)
+	defer func() {
+		if err := pt.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
 	var dt *topic
 	if !pt.As(&dt) {
 		t.Fatal("As failed")
 	}
 	keep := NewSubscription(pt, time.Minute)
-	defer keep.Shutdown(ctx)
+	defer func() {
+		if err := keep.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
 	for range 3 {
 		sub := NewSubscription(pt, time.Minute)
 		if err := sub.Shutdown(ctx); err != nil {
