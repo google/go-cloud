@@ -465,6 +465,8 @@ func (b *bucket) ErrorCode(err error) gcerrors.ErrorCode {
 		return gcerrors.FailedPrecondition
 	case code == "AccessDenied" || code == "Forbidden":
 		return gcerrors.PermissionDenied
+	case code == "SlowDown":
+		return gcerrors.ResourceExhausted
 	default:
 		return gcerrors.Unknown
 	}
