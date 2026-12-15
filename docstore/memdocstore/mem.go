@@ -299,8 +299,11 @@ func (c *collection) runAtomicWrites(ctx context.Context, actions []*driver.Acti
 			// Update changes the stored document in place.
 			prev = prev.copy()
 		}
+		err := c.executeAction(info.action, info.current, info.exists)
+		// Record the rollback entry only after the action ran: a Create
+		// without a key gets its generated key in executeAction.
 		original[info.action.Key] = prev
-		if err := c.executeAction(info.action, info.current, info.exists); err != nil {
+		if err != nil {
 			for key, doc := range original {
 				if doc == nil {
 					// There was no document with this key before, so the
