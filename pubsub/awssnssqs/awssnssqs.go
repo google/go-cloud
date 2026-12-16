@@ -1041,9 +1041,12 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 }
 
 // IsRetryable implements driver.Subscription.IsRetryable.
-func (*subscription) IsRetryable(error) bool {
-	// The client handles retries.
-	return false
+func (s *subscription) IsRetryable(err error) bool {
+	// A non-retryable receive error permanently stops the subscription. Keep
+	// backing off on transient failures even after the SDK stops retrying.
+	var op *smithy.OperationError
+	return errors.As(err, &op) && op.OperationName == "ReceiveMessage" &&
+		s.client.Options().Retryer.IsErrorRetryable(op.Err)
 }
 
 // As implements driver.Subscription.As.
