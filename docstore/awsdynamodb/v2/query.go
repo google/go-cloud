@@ -551,6 +551,7 @@ func (qr *queryRunner) queryPlan() string {
 // InMemorySortFallback returns a query fallback function for Options.RunQueryFallback.
 // The function accepts a query with an OrderBy clause. It runs the query without that clause,
 // reading all documents into memory, then sorts the documents according to the OrderBy clause.
+// Offset and Limit are applied after sorting.
 //
 // Only string, numeric, time and binary ([]byte) fields can be sorted.
 //
@@ -568,6 +569,10 @@ func InMemorySortFallback(createDocument func() any) FallbackFunc {
 		// Run the query without the OrderBy.
 		orderByField := q.OrderByField
 		q.OrderByField = ""
+		// Offset and Limit apply to the sorted results, so run the query without them.
+		offset, limit := q.Offset, q.Limit
+		q.Offset, q.Limit = 0, 0
+		defer func() { q.Offset, q.Limit = offset, limit }()
 		iter, err := run(ctx, q)
 		if err != nil {
 			return nil, err
@@ -602,6 +607,12 @@ func InMemorySortFallback(createDocument func() any) FallbackFunc {
 			sortValues[i] = v
 		}
 		sort.Sort(docsForSorting{docs, sortValues, q.OrderAscending})
+		if offset > 0 {
+			docs = docs[min(offset, len(docs)):]
+		}
+		if limit > 0 && limit < len(docs) {
+			docs = docs[:limit]
+		}
 		return &sliceIterator{docs: docs}, nil
 	}
 }

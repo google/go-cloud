@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -741,6 +742,60 @@ func TestKeyFilterWithInOpDoesNotPanic(t *testing.T) {
 				// returns nil or a graceful error is not the contract here.
 				_, _ = c.planQuery(q)
 			}()
+		}
+	}
+}
+
+func TestInMemorySortFallbackOffsetLimit(t *testing.T) {
+	ctx := context.Background()
+	// run returns the documents in scan order, applying Offset and Limit as
+	// RunGetQuery does.
+	run := func(_ context.Context, q *driver.Query) (driver.DocumentIterator, error) {
+		var docs []driver.Document
+		for _, n := range []int{3, 1, 4, 0, 2} {
+			docs = append(docs, drivertest.MustDocument(map[string]any{"n": n}))
+		}
+		docs = docs[min(q.Offset, len(docs)):]
+		if q.Limit > 0 && q.Limit < len(docs) {
+			docs = docs[:q.Limit]
+		}
+		return &sliceIterator{docs: docs}, nil
+	}
+	fallback := InMemorySortFallback(nil)
+	for _, test := range []struct {
+		asc           bool
+		offset, limit int
+		want          []int
+	}{
+		{asc: true, want: []int{0, 1, 2, 3, 4}},
+		{asc: true, limit: 2, want: []int{0, 1}},
+		{asc: false, limit: 2, want: []int{4, 3}},
+		{asc: true, offset: 3, want: []int{3, 4}},
+		{asc: true, offset: 1, limit: 2, want: []int{1, 2}},
+		{asc: true, offset: 5, want: nil},
+	} {
+		q := &driver.Query{OrderByField: "n", OrderAscending: test.asc, Offset: test.offset, Limit: test.limit}
+		iter, err := fallback(ctx, q, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []int
+		for {
+			m := map[string]any{}
+			err := iter.Next(ctx, drivertest.MustDocument(m))
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, m["n"].(int))
+		}
+		if !cmp.Equal(got, test.want) {
+			t.Errorf("asc=%t offset=%d limit=%d: got %v, want %v", test.asc, test.offset, test.limit, got, test.want)
+		}
+		if q.Offset != test.offset || q.Limit != test.limit {
+			t.Errorf("asc=%t offset=%d limit=%d: query changed to offset=%d limit=%d", test.asc, test.offset, test.limit, q.Offset, q.Limit)
 		}
 	}
 }
