@@ -182,3 +182,48 @@ func TestReceiveBatching(t *testing.T) {
 	// With the above parameters, ideally the batch size would settle down to around 2.
 }
 */
+
+func TestShutdownRemovesSubscription(t *testing.T) {
+	// After a Subscription is Shutdown, no one can receive its messages,
+	// so the topic must stop storing messages for it.
+	ctx := context.Background()
+	pt := NewTopic()
+	defer func() {
+		if err := pt.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
+	var dt *topic
+	if !pt.As(&dt) {
+		t.Fatal("As failed")
+	}
+	keep := NewSubscription(pt, time.Minute)
+	defer func() {
+		if err := keep.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
+	for range 3 {
+		sub := NewSubscription(pt, time.Minute)
+		if err := sub.Shutdown(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := pt.Send(ctx, &pubsub.Message{Body: []byte("a")}); err != nil {
+		t.Fatal(err)
+	}
+	dt.mu.Lock()
+	n := len(dt.subs)
+	dt.mu.Unlock()
+	if n != 1 {
+		t.Errorf("topic has %d subscriptions after Shutdown, want 1", n)
+	}
+	m, err := keep.Receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Ack()
+	if got := string(m.Body); got != "a" {
+		t.Errorf("got %q, want %q", got, "a")
+	}
+}

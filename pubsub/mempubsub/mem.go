@@ -46,6 +46,7 @@ import (
 	"log"
 	"net/url"
 	"path"
+	"slices"
 	"sync"
 	"time"
 
@@ -406,4 +407,14 @@ func (*subscription) ErrorCode(err error) gcerrors.ErrorCode {
 }
 
 // Close implements driver.Subscription.Close.
-func (*subscription) Close() error { return nil }
+// It removes the subscription from its topic, so that the topic stops
+// delivering messages that no one can receive.
+func (s *subscription) Close() error {
+	if s.topic == nil {
+		return nil
+	}
+	s.topic.mu.Lock()
+	defer s.topic.mu.Unlock()
+	s.topic.subs = slices.DeleteFunc(s.topic.subs, func(sub *subscription) bool { return sub == s })
+	return nil
+}
