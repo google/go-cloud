@@ -810,15 +810,15 @@ func TestSQSReceiveRetry(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/x-amz-json-1.0")
 				if r.Header.Get("X-Amz-Target") != "AmazonSQS.ReceiveMessage" {
-					fmt.Fprint(w, `{}`)
+					_, _ = fmt.Fprint(w, `{}`)
 					return
 				}
 				if receives.Add(1) == 1 {
 					w.WriteHeader(tc.status)
-					fmt.Fprintf(w, `{"__type":%q}`, tc.code)
+					_, _ = fmt.Fprintf(w, `{"__type":%q}`, tc.code)
 					return
 				}
-				fmt.Fprint(w, `{"Messages":[{"MessageId":"id","ReceiptHandle":"receipt","Body":"recovered"}]}`)
+				_, _ = fmt.Fprint(w, `{"Messages":[{"MessageId":"id","ReceiptHandle":"receipt","Body":"recovered"}]}`)
 			}))
 			defer srv.Close()
 			client := sqs.New(sqs.Options{
