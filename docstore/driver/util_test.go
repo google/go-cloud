@@ -127,6 +127,16 @@ func TestGroupActions(t *testing.T) {
 			},
 			want: [][]int{{0}, {1}, nil, {2, 4}, {5}},
 		},
+		{
+			// A Create without a key stays with its atomic group.
+			in: []*Action{
+				{Kind: Create},
+				{Kind: Create, InAtomicWrite: true},
+				{Kind: Put, Key: 1, InAtomicWrite: true},
+				{Kind: Get, Key: 1},
+			},
+			want: [][]int{nil, nil, {0}, {1, 2}, {3}},
+		},
 	} {
 		got := make([][]*Action, 5)
 		got[0], got[1], got[2], got[3], got[4] = GroupActions(test.in)

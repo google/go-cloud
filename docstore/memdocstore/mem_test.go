@@ -193,6 +193,70 @@ func TestAtomicWritesFailureLeavesNoWrites(t *testing.T) {
 	}
 }
 
+func TestAtomicWritesKeylessCreate(t *testing.T) {
+	// A Create without a key belongs to its atomic group like any other
+	// write: it is rolled back when the group fails, and committed with the
+	// group when it succeeds.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "a", "s": "S"}); err != nil {
+		t.Fatal(err)
+	}
+
+	count := func() int {
+		t.Helper()
+		iter := coll.Query().Get(ctx)
+		defer iter.Stop()
+		n := 0
+		for {
+			err := iter.Next(ctx, docmap{})
+			if err == io.EOF {
+				return n
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			n++
+		}
+	}
+
+	// Incrementing a string fails, so the whole group must fail.
+	errs := coll.Actions().AtomicWrites().
+		Create(docmap{"x": 1}).
+		Update(docmap{drivertest.KeyField: "a"}, docstore.Mods{"s": docstore.Increment(1)}).
+		Do(ctx)
+	if errs == nil {
+		t.Fatal("got nil, want errors")
+	}
+	if got := count(); got != 1 {
+		t.Errorf("after failed atomic write: got %d docs, want 1 (keyless Create was not rolled back)", got)
+	}
+
+	created := docmap{"x": 2}
+	errs = coll.Actions().AtomicWrites().
+		Create(created).
+		Update(docmap{drivertest.KeyField: "a"}, docstore.Mods{"s": "T"}).
+		Do(ctx)
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if got := count(); got != 2 {
+		t.Errorf("after successful atomic write: got %d docs, want 2", got)
+	}
+	got := docmap{drivertest.KeyField: created[drivertest.KeyField]}
+	if err := coll.Get(ctx, got); err != nil {
+		t.Fatalf("Get(created): %v", err)
+	}
+	if got["x"] != int64(2) {
+		t.Errorf("created doc: got x=%v, want 2", got["x"])
+	}
+}
+
 func TestStoredDocCopy(t *testing.T) {
 	d := storedDoc{
 		"m": map[string]any{"k": "v"},

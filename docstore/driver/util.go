@@ -62,11 +62,16 @@ func GroupActions(actions []*Action) (beforeGets, getList, writeList, writesTxLi
 	cgets := map[any]*Action{}
 	writes := map[any]*Action{}
 	writesTx := map[any]*Action{}
-	var nilkeys []*Action
+	var nilkeys, nilkeysTx []*Action
 	for _, a := range actions {
 		if a.Key == nil {
-			// Probably a Create.
-			nilkeys = append(nilkeys, a)
+			// Probably a Create. It still has to stay with its atomic group,
+			// if it is in one.
+			if a.InAtomicWrite {
+				nilkeysTx = append(nilkeysTx, a)
+			} else {
+				nilkeys = append(nilkeys, a)
+			}
 		} else if a.Kind == Get {
 			// If there was a prior write with this key, make sure this get
 			// happens after the writes.
@@ -102,7 +107,9 @@ func GroupActions(actions []*Action) (beforeGets, getList, writeList, writesTxLi
 		return as
 	}
 
-	return vals(bgets), vals(cgets), append(vals(writes), nilkeys...), vals(writesTx), vals(agets)
+	txList := append(vals(writesTx), nilkeysTx...)
+	sort.Slice(txList, func(i, j int) bool { return txList[i].Index < txList[j].Index })
+	return vals(bgets), vals(cgets), append(vals(writes), nilkeys...), txList, vals(agets)
 }
 
 // AsFunc creates and returns an "as function" that behaves as follows:
