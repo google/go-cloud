@@ -20,6 +20,7 @@ package gcpfirestore
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"path"
 	"reflect"
@@ -41,6 +42,16 @@ func (c *collection) newDocIterator(ctx context.Context, q *driver.Query) (*docI
 	if err != nil {
 		return nil, err
 	}
+	it := &docIterator{
+		nameField:    c.nameField,
+		revField:     c.opts.RevisionField,
+		localFilters: localFilters,
+	}
+	if len(localFilters) > 0 {
+		// Firestore would apply Offset and Limit before the local filters,
+		// so apply them here instead.
+		it.offset, it.limit = q.Offset, q.Limit
+	}
 	req := &pb.RunQueryRequest{
 		Parent:    path.Dir(c.collPath),
 		QueryType: &pb.RunQueryRequest_StructuredQuery{StructuredQuery: sq},
@@ -56,13 +67,8 @@ func (c *collection) newDocIterator(ctx context.Context, q *driver.Query) (*docI
 		cancel()
 		return nil, err
 	}
-	return &docIterator{
-		streamClient: sc,
-		nameField:    c.nameField,
-		revField:     c.opts.RevisionField,
-		localFilters: localFilters,
-		cancel:       cancel,
-	}, nil
+	it.streamClient, it.cancel = sc, cancel
+	return it, nil
 }
 
 // //////////////////////////////////////////////////////////////
@@ -72,8 +78,11 @@ type docIterator struct {
 	streamClient        pb.Firestore_RunQueryClient
 	nameField, revField string
 	localFilters        []driver.Filter
+	offset, limit       int // applied here when there are local filters
+	skipped, returned   int
 	// We call cancel to make sure the stream client doesn't leak resources.
 	// We don't need to call it if Recv() returns a non-nil error.
+	// nextResponse also calls it when it stops early at the limit.
 	// See https://godoc.org/google.golang.org/grpc#ClientConn.NewStream.
 	cancel func()
 }
@@ -87,6 +96,11 @@ func (it *docIterator) Next(ctx context.Context, doc driver.Document) error {
 }
 
 func (it *docIterator) nextResponse(ctx context.Context) (*pb.RunQueryResponse, error) {
+	if it.limit > 0 && it.returned >= it.limit {
+		// Recv has not failed, so cancel the stream ourselves.
+		it.cancel()
+		return nil, io.EOF
+	}
 	for {
 		res, err := it.streamClient.Recv()
 		if err != nil {
@@ -100,9 +114,15 @@ func (it *docIterator) nextResponse(ctx context.Context) (*pb.RunQueryResponse, 
 		if err != nil {
 			return nil, err
 		}
-		if match {
-			return res, nil
+		if !match {
+			continue
 		}
+		if it.skipped < it.offset {
+			it.skipped++
+			continue
+		}
+		it.returned++
+		return res, nil
 	}
 }
 
@@ -133,6 +153,21 @@ func evaluateFilter(f driver.Filter, doc driver.Document) bool {
 	if err != nil {
 		// Treat a missing field as false.
 		return false
+	}
+	if f.Op == "in" || f.Op == "not-in" {
+		// Like Firestore, never match a null field.
+		if val == nil {
+			return false
+		}
+		// The value is a slice; check whether the field equals any element.
+		vals := reflect.ValueOf(f.Value)
+		for i := 0; i < vals.Len(); i++ {
+			eq := driver.Filter{FieldPath: f.FieldPath, Op: driver.EqualOp, Value: vals.Index(i).Interface()}
+			if evaluateFilter(eq, doc) {
+				return f.Op == "in"
+			}
+		}
+		return f.Op == "not-in"
 	}
 	// Compare times.
 	if t1, ok := val.(time.Time); ok {
@@ -212,19 +247,20 @@ func (c *collection) queryToProto(q *driver.Query) (*pb.StructuredQuery, []drive
 			p.Select.Fields = append(p.Select.Fields, fieldRef(fp))
 		}
 	}
-	// Apply offset.
-	if q.Offset > 0 {
-		p.Offset = int32(q.Offset)
-	}
-	// Apply limit.
-	if q.Limit > 0 {
-		p.Limit = &wrapperspb.Int32Value{Value: int32(q.Limit)}
-	}
-
 	// TODO(jba): make sure we retrieve the fields needed for local filters.
 	sendFilters, localFilters := splitFilters(q.Filters)
 	if len(localFilters) > 0 && !c.opts.AllowLocalFilters {
 		return nil, nil, gcerr.Newf(gcerr.InvalidArgument, nil, "query requires local filters; set Options.AllowLocalFilters to true to enable")
+	}
+	// Apply offset and limit, unless the local filters must run first
+	// (see newDocIterator).
+	if len(localFilters) == 0 {
+		if q.Offset > 0 {
+			p.Offset = int32(q.Offset)
+		}
+		if q.Limit > 0 {
+			p.Limit = &wrapperspb.Int32Value{Value: int32(q.Limit)}
+		}
 	}
 
 	// If there is only one filter, use it directly. Otherwise, construct
