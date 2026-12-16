@@ -523,6 +523,7 @@ func TestErrorCode(t *testing.T) {
 		{"PreconditionFailed", gcerrors.FailedPrecondition},
 		{"ConditionalRequestConflict", gcerrors.FailedPrecondition},
 		{"AccessDenied", gcerrors.PermissionDenied},
+		{"SlowDown", gcerrors.ResourceExhausted},
 		{"InternalError", gcerrors.Unknown},
 	}
 	b := &bucket{}
