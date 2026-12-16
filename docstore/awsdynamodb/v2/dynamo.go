@@ -621,7 +621,12 @@ func (c *collection) newUpdate(a *driver.Action, opts *driver.RunActionsOptions)
 		} else if m.Value == nil {
 			ub = ub.Remove(fp)
 		} else {
-			ub = ub.Set(fp, expression.Value(m.Value))
+			// Encode the value the same way Put does, so docstore struct tags are honored.
+			v, err := encodeValue(m.Value)
+			if err != nil {
+				return nil, err
+			}
+			ub = ub.Set(fp, expression.Value(v))
 		}
 	}
 	var rev string

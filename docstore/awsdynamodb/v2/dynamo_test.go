@@ -17,11 +17,13 @@ package awsdynamodb
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
 	dyn "github.com/aws/aws-sdk-go-v2/service/dynamodb"
+	dyn2Types "github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 	"github.com/aws/smithy-go"
 	"gocloud.dev/docstore"
 	"gocloud.dev/docstore/driver"
@@ -198,5 +200,68 @@ func TestQueryErrors(t *testing.T) {
 	err = iter.Next(ctx, &h)
 	if c := gcerrors.Code(err); c != gcerrors.InvalidArgument {
 		t.Errorf("got %v (code %s, type %T), want InvalidArgument", err, c, err)
+	}
+}
+
+func TestUpdateEncodesLikePut(t *testing.T) {
+	type inner struct {
+		Foo  string `docstore:"foo"`
+		Skip string `docstore:"-"`
+	}
+	type doc struct {
+		ID string `docstore:"id"`
+		S  inner
+		M  map[string]inner
+		L  []inner
+		E  string
+	}
+	in := doc{
+		ID: "a",
+		S:  inner{Foo: "x", Skip: "y"},
+		M:  map[string]inner{"k": {Foo: "x"}},
+		L:  []inner{{Foo: "x"}},
+		E:  "",
+	}
+	c := &collection{table: "t", partitionKey: "id", opts: &Options{}}
+	put, err := c.newPut(&driver.Action{Kind: driver.Put, Doc: drivertest.MustDocument(&in)}, &driver.RunActionsOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	putItem := put.writeItem.Put.Item
+
+	// Update each field in turn; each must be written exactly as Put writes it.
+	updItem := map[string]dyn2Types.AttributeValue{"id": putItem["id"]}
+	for _, f := range []string{"S", "M", "L", "E"} {
+		v := reflect.ValueOf(in).FieldByName(f).Interface()
+		a := &driver.Action{
+			Kind: driver.Update,
+			Doc:  drivertest.MustDocument(map[string]any{"id": "a"}),
+			Mods: []driver.Mod{{FieldPath: []string{f}, Value: v}},
+		}
+		op, err := c.newUpdate(a, &driver.RunActionsOptions{})
+		if err != nil {
+			t.Fatalf("%s: %v", f, err)
+		}
+		vals := op.writeItem.Update.ExpressionAttributeValues
+		if len(vals) != 1 {
+			t.Fatalf("%s: got %d values, want 1", f, len(vals))
+		}
+		for _, got := range vals {
+			if !reflect.DeepEqual(got, putItem[f]) {
+				t.Errorf("%s: Update wrote %#v, Put writes %#v", f, got, putItem[f])
+			}
+			updItem[f] = got
+		}
+	}
+
+	// A document written by Update must read back.
+	var got doc
+	if err := decodeDoc(&dyn2Types.AttributeValueMemberM{Value: updItem}, drivertest.MustDocument(&got)); err != nil {
+		t.Fatalf("reading back updated document: %v", err)
+	}
+	want := in
+	want.S.Skip = ""
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("read back %+v, want %+v", got, want)
 	}
 }
