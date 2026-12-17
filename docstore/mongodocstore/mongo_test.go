@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"testing"
 	"time"
 
@@ -347,6 +348,10 @@ func TestComparableKey(t *testing.T) {
 		{in: int64(1), want: int64(1)},
 		{in: []byte("k1"), want: bytesKey("k1")},
 		{in: myBytes("k1"), want: bytesKey("k1")},
+		{in: []byte{}, want: nil},
+		{in: map[string]interface{}{}, want: nil},
+		{in: net.IPv4(1, 2, 3, 4), want: "1.2.3.4"}, // TextMarshaler, encoded as a string
+		{in: binID{1, 2, 3, 4}, want: binID{1, 2, 3, 4}},
 		{in: map[string]interface{}{"a": 1}, wantErr: true},
 		{in: []int{1}, wantErr: true},
 	} {
@@ -375,6 +380,19 @@ func TestComparableKey(t *testing.T) {
 	if b, ok := enc.([]byte); !ok || string(b) != "k1" {
 		t.Errorf("encodeKey(bytesKey) = %#v, want []byte(\"k1\")", enc)
 	}
+}
+
+// binID is an ID type that is stored as binary through MarshalBinary.
+type binID [4]byte
+
+func (b binID) MarshalBinary() ([]byte, error) { return b[:], nil }
+
+func (b *binID) UnmarshalBinary(data []byte) error {
+	if len(data) != len(b) {
+		return fmt.Errorf("binID: got %d bytes, want %d", len(data), len(b))
+	}
+	copy(b[:], data)
+	return nil
 }
 
 func TestBytesID(t *testing.T) {
@@ -409,6 +427,7 @@ func TestBytesID(t *testing.T) {
 			}
 			coll := docstore.NewCollection(dc)
 			defer func() { _ = coll.Close() }()
+			drivertest.ClearCollection(t, coll)
 			defer drivertest.ClearCollection(t, coll)
 			must := func(err error) {
 				t.Helper()
@@ -467,4 +486,48 @@ func TestBytesID(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("marshalers", func(t *testing.T) {
+		// IDs whose types have their own encoding keep it.
+		type B struct {
+			ID  binID
+			Val int
+		}
+		type T struct {
+			ID  net.IP
+			Val int
+		}
+		dc, err := newCollection(mcoll, "ID", nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		coll := docstore.NewCollection(dc)
+		defer func() { _ = coll.Close() }()
+		drivertest.ClearCollection(t, coll)
+		defer drivertest.ClearCollection(t, coll)
+
+		if err := coll.Put(ctx, &B{ID: binID{1, 2, 3, 4}, Val: 1}); err != nil {
+			t.Fatal(err)
+		}
+		gotB := &B{ID: binID{1, 2, 3, 4}}
+		if err := coll.Get(ctx, gotB); err != nil || gotB.Val != 1 {
+			t.Errorf("binID Get: got Val %d, err %v, want 1, nil", gotB.Val, err)
+		}
+
+		ip := net.IPv4(1, 2, 3, 4)
+		if err := coll.Put(ctx, &T{ID: ip, Val: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if err := mcoll.FindOne(ctx, bson.M{mongoIDField: "1.2.3.4"}).Err(); err != nil {
+			t.Errorf("net.IP _id not stored as text: %v", err)
+		}
+		var q T
+		if err := coll.Query().Where("Val", "=", 2).Get(ctx).Next(ctx, &q); err != nil || !q.ID.Equal(ip) {
+			t.Errorf("net.IP query: got %v, err %v", q.ID, err)
+		}
+		gotT := &T{ID: ip}
+		if err := coll.Get(ctx, gotT); err != nil || gotT.Val != 2 {
+			t.Errorf("net.IP Get: got Val %d, err %v, want 2, nil", gotT.Val, err)
+		}
+	})
 }

@@ -201,17 +201,21 @@ type bytesKey string
 func (k bytesKey) String() string { return fmt.Sprint([]byte(k)) }
 
 func comparableKey(id interface{}) (interface{}, error) {
-	if id == nil {
+	if id == nil || driver.IsEmptyValue(reflect.ValueOf(id)) {
 		return nil, nil
 	}
-	v := reflect.ValueOf(id)
-	if v.Kind() == reflect.Slice && v.Type().Elem().Kind() == reflect.Uint8 {
-		return bytesKey(v.Bytes()), nil
+	if reflect.ValueOf(id).Comparable() {
+		return id, nil
 	}
-	if !v.Comparable() {
+	enc, err := encodeValue(id)
+	if err != nil {
+		return nil, err
+	}
+	k := idMapKey(enc)
+	if !reflect.ValueOf(k).Comparable() {
 		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "document ID %v has type %T, which cannot be used as a key", id, id)
 	}
-	return id, nil
+	return k, nil
 }
 
 // encodeKey encodes a key returned by Key, turning a bytesKey back into binary.
