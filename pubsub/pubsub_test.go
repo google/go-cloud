@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -493,6 +494,56 @@ func TestRetryReceive(t *testing.T) {
 	if got, want := fs.calls, nRetryCalls+1; got != want {
 		t.Errorf("calls: got %d, want %d", got, want)
 	}
+}
+
+type surfacingSub struct{ failSub }
+
+func (*surfacingSub) IsRetryable(error) bool                 { return false }
+func (*surfacingSub) IsTransientReceiveError(err error) bool { return err == errRetry }
+func (*surfacingSub) ErrorCode(error) gcerrors.ErrorCode     { return gcerrors.ResourceExhausted }
+
+func TestSurfaceTransientPrefetchErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		ds := &surfacingSub{failSub{fail: true}}
+		sub := NewSubscription(ds, &batcher.Options{MaxHandlers: 2, MaxBatchSize: 2}, nil)
+		defer shutdownSubscription(ctx, t, sub)
+
+		// Both parallel prefetches fail while one message is still buffered.
+		sub.runningBatchSize = 4
+		sub.q = []*driver.Message{{Body: []byte("a")}, {Body: []byte("b")}}
+		for _, want := range []string{"a", "b"} {
+			m, err := sub.Receive(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Ack()
+			if got := string(m.Body); got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+			synctest.Wait()
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if _, err := sub.Receive(canceled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled Receive: %v", err)
+		}
+		for range 2 {
+			_, err := sub.Receive(ctx)
+			if !errors.Is(err, ErrTransientReceive) || !errors.Is(err, errRetry) || gcerrors.Code(err) != gcerrors.ResourceExhausted {
+				t.Fatalf("got %v, want transient ResourceExhausted wrapping errRetry", err)
+			}
+		}
+		synctest.Wait()
+		if ds.calls != 2 {
+			t.Fatalf("got %d fetches before caller retry, want 2", ds.calls)
+		}
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Ack()
+	})
 }
 
 // TestBatchSizeDecay verifies that the batch size decays when no messages are available.

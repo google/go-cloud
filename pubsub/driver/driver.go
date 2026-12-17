@@ -133,6 +133,13 @@ type Topic interface {
 	Close() error
 }
 
+// ReceiveErrorClassifier is an optional interface for subscriptions whose
+// clients handle retries. After automatic retries stop, a true result tells
+// Receive to report the failure once and keep the subscription usable.
+type ReceiveErrorClassifier interface {
+	IsTransientReceiveError(err error) bool
+}
+
 // Subscription receives published messages.
 // Drivers may optionally also implement io.Closer; Close will be called
 // when the pubsub.Subscription is Shutdown.
@@ -198,7 +205,8 @@ type Subscription interface {
 	// pubsub.NewSubscription.
 	SendNacks(ctx context.Context, ackIDs []AckID) error
 
-	// IsRetryable should report whether err can be retried.
+	// IsRetryable reports whether the portable API should retry automatically.
+	// See [ReceiveErrorClassifier] for failures the caller can retry.
 	// err will always be a non-nil error returned from ReceiveBatch or SendAcks.
 	IsRetryable(err error) bool
 

@@ -838,6 +838,10 @@ type SubscriptionOptions struct {
 // OpenSubscription opens a subscription based on AWS SQS for the given SQS
 // queue URL, using AWS SDK V2. The queue is assumed to be subscribed to some SNS topic, though
 // there is no check for this.
+//
+// If ReceiveMessage still fails with a retryable error after the AWS SDK
+// finishes retrying, Receive returns an error matching [pubsub.ErrTransientReceive].
+// The caller can back off and call Receive again on the same subscription.
 func OpenSubscription(ctx context.Context, client *sqs.Client, qURL string, opts *SubscriptionOptions) *pubsub.Subscription {
 	if opts == nil {
 		opts = &SubscriptionOptions{}
@@ -1041,9 +1045,13 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 }
 
 // IsRetryable implements driver.Subscription.IsRetryable.
-func (s *subscription) IsRetryable(err error) bool {
-	// A non-retryable receive error permanently stops the subscription. Keep
-	// backing off on transient failures even after the SDK stops retrying.
+func (*subscription) IsRetryable(error) bool {
+	// The AWS SDK already applies the client's retry policy.
+	return false
+}
+
+// IsTransientReceiveError implements driver.ReceiveErrorClassifier.
+func (s *subscription) IsTransientReceiveError(err error) bool {
 	var op *smithy.OperationError
 	return errors.As(err, &op) && op.OperationName == "ReceiveMessage" &&
 		s.client.Options().Retryer.IsErrorRetryable(op.Err)

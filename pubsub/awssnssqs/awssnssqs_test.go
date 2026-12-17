@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/aws/retry"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	snstypes "github.com/aws/aws-sdk-go-v2/service/sns/types"
@@ -806,6 +807,7 @@ func TestSQSReceiveRetry(t *testing.T) {
 		{"AccessDenied", http.StatusForbidden, false},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
+			const attempts = 2
 			var receives atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/x-amz-json-1.0")
@@ -813,7 +815,7 @@ func TestSQSReceiveRetry(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{}`)
 					return
 				}
-				if receives.Add(1) == 1 {
+				if receives.Add(1) <= attempts {
 					w.WriteHeader(tc.status)
 					_, _ = fmt.Fprintf(w, `{"__type":%q}`, tc.code)
 					return
@@ -822,29 +824,45 @@ func TestSQSReceiveRetry(t *testing.T) {
 			}))
 			defer srv.Close()
 			client := sqs.New(sqs.Options{
-				Region:           region,
-				BaseEndpoint:     aws.String(srv.URL),
-				Credentials:      aws.AnonymousCredentials{},
-				RetryMaxAttempts: 1, // Only the subscription can retry the failed receive.
+				Region:       region,
+				BaseEndpoint: aws.String(srv.URL),
+				Credentials:  aws.AnonymousCredentials{},
+				Retryer: retry.NewStandard(func(o *retry.StandardOptions) {
+					o.MaxAttempts = attempts
+					o.MaxBackoff = time.Millisecond
+				}),
 			})
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			sub := OpenSubscription(ctx, client, srv.URL+"/q", nil)
 			defer shutdownSubscription(ctx, t, sub)
-			msg, err := sub.Receive(ctx)
+			_, err := sub.Receive(ctx)
+			var apiErr smithy.APIError
+			if !sub.ErrorAs(err, &apiErr) || apiErr.ErrorCode() != tc.code {
+				t.Fatalf("Receive error = %v, want %s", err, tc.code)
+			}
+			if got := errors.Is(err, pubsub.ErrTransientReceive); got != tc.wantRetry {
+				t.Fatalf("transient = %t, want %t for %v", got, tc.wantRetry, err)
+			}
 			if !tc.wantRetry {
-				var apiErr smithy.APIError
-				if !errors.As(err, &apiErr) || apiErr.ErrorCode() != tc.code {
-					t.Fatalf("Receive error = %v, want %s", err, tc.code)
+				if _, next := sub.Receive(ctx); next != err || receives.Load() != 1 {
+					t.Fatalf("second Receive = %v, requests = %d, want same error and no retry", next, receives.Load())
 				}
 				return
 			}
+			if got := receives.Load(); got != attempts {
+				t.Fatalf("first Receive made %d requests, want %d", got, attempts)
+			}
+			msg, err := sub.Receive(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			msg.Ack()
 			if got := string(msg.Body); got != "recovered" {
 				t.Errorf("received %q, want recovered", got)
+			}
+			if got := receives.Load(); got != attempts+1 {
+				t.Errorf("got %d requests, want %d", got, attempts+1)
 			}
 		})
 	}
