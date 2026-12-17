@@ -381,7 +381,7 @@ func TestBytesID(t *testing.T) {
 	// A []byte ID is stored as BSON binary, which MongoDB allows as an _id.
 	ctx := context.Background()
 	client := newTestClient(t, serverURIV4)
-	defer func() { client.Disconnect(ctx) }()
+	defer func() { _ = client.Disconnect(ctx) }()
 	mcoll := client.Database(dbName).Collection("bytes-id")
 
 	type S struct {
@@ -408,7 +408,7 @@ func TestBytesID(t *testing.T) {
 				t.Fatal(err)
 			}
 			coll := docstore.NewCollection(dc)
-			defer coll.Close()
+			defer func() { _ = coll.Close() }()
 			defer drivertest.ClearCollection(t, coll)
 			must := func(err error) {
 				t.Helper()
