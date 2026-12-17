@@ -141,3 +141,26 @@ type captureLogger struct {
 func (cl *captureLogger) Log(ent *Entry) {
 	cl.ent = *ent
 }
+
+func TestHandlerInformationalStatus(t *testing.T) {
+	// A handler may send any number of 1xx responses, such as 103 Early
+	// Hints, before the final response.
+	capture := new(captureLogger)
+	s := httptest.NewServer(NewHandler(capture, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.WriteHeader(http.StatusNotFound)
+	})))
+	defer s.Close()
+	resp, err := http.Get(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("response StatusCode = %d; want %d", resp.StatusCode, http.StatusNotFound)
+	}
+	if capture.ent.Status != http.StatusNotFound {
+		t.Errorf("Status = %d; want %d", capture.ent.Status, http.StatusNotFound)
+	}
+}
