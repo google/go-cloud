@@ -26,11 +26,13 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 	"gocloud.dev/docstore"
 	"gocloud.dev/docstore/driver"
 	"gocloud.dev/docstore/drivertest"
+	"gocloud.dev/gcerrors"
 	"gocloud.dev/internal/gcerr"
 	"gocloud.dev/internal/testing/setup"
 )
@@ -331,4 +333,138 @@ func TestLowercaseFields(t *testing.T) {
 	var got9 S
 	must(coll.Query().Where("G", "not-in", []int{50, 51}).OrderBy("G", docstore.Descending).Get(ctx).Next(ctx, &got9))
 	check(got9, *sdoc2)
+}
+
+func TestComparableKey(t *testing.T) {
+	type myBytes []byte
+	for _, test := range []struct {
+		in      interface{}
+		want    interface{}
+		wantErr bool
+	}{
+		{in: nil, want: nil},
+		{in: "k1", want: "k1"},
+		{in: int64(1), want: int64(1)},
+		{in: []byte("k1"), want: bytesKey("k1")},
+		{in: myBytes("k1"), want: bytesKey("k1")},
+		{in: map[string]interface{}{"a": 1}, wantErr: true},
+		{in: []int{1}, wantErr: true},
+	} {
+		got, err := comparableKey(test.in)
+		if (err != nil) != test.wantErr {
+			t.Errorf("%v: got error %v, want error %t", test.in, err, test.wantErr)
+			continue
+		}
+		if err != nil {
+			if gcerrors.Code(err) != gcerrors.InvalidArgument {
+				t.Errorf("%v: got code %v, want InvalidArgument", test.in, gcerrors.Code(err))
+			}
+			continue
+		}
+		if got != test.want {
+			t.Errorf("%v: got %#v, want %#v", test.in, got, test.want)
+		}
+	}
+	if bytesKey("k1") == interface{}("k1") {
+		t.Error("bytesKey equals a string key")
+	}
+	enc, err := encodeKey(bytesKey("k1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, ok := enc.([]byte); !ok || string(b) != "k1" {
+		t.Errorf("encodeKey(bytesKey) = %#v, want []byte(\"k1\")", enc)
+	}
+}
+
+func TestBytesID(t *testing.T) {
+	// A []byte ID is stored as BSON binary, which MongoDB allows as an _id.
+	ctx := context.Background()
+	client := newTestClient(t, serverURIV4)
+	defer func() { client.Disconnect(ctx) }()
+	mcoll := client.Database(dbName).Collection("bytes-id")
+
+	type S struct {
+		ID               []byte
+		Val              int
+		DocstoreRevision interface{}
+	}
+	idFunc := func(doc docstore.Document) interface{} {
+		if m, ok := doc.(map[string]interface{}); ok {
+			return m["ID"]
+		}
+		return doc.(*S).ID
+	}
+	for _, mode := range []string{"idField", "idFunc"} {
+		t.Run(mode, func(t *testing.T) {
+			var dc *collection
+			var err error
+			if mode == "idField" {
+				dc, err = newCollection(mcoll, "ID", nil, nil)
+			} else {
+				dc, err = newCollection(mcoll, "", idFunc, nil)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			coll := docstore.NewCollection(dc)
+			defer coll.Close()
+			defer drivertest.ClearCollection(t, coll)
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			must(coll.Put(ctx, &S{ID: []byte("k1"), Val: 1}))
+			must(coll.Put(ctx, &S{ID: []byte("k2"), Val: 2}))
+			must(coll.Create(ctx, &S{ID: []byte("k3"), Val: 3}))
+			if err := coll.Create(ctx, &S{ID: []byte("k3")}); gcerrors.Code(err) != gcerrors.AlreadyExists {
+				t.Errorf("second Create: got %v, want AlreadyExists", err)
+			}
+
+			// Stored as binary, not as a string.
+			if err := mcoll.FindOne(ctx, bson.M{mongoIDField: primitive.Binary{Data: []byte("k1")}}).Err(); err != nil {
+				t.Errorf("binary _id not found: %v", err)
+			}
+			if err := mcoll.FindOne(ctx, bson.M{mongoIDField: "k1"}).Err(); err == nil {
+				t.Error("_id was stored as a string")
+			}
+
+			// Several Gets in one call are matched to the right documents.
+			g1, g2 := &S{ID: []byte("k1")}, &S{ID: []byte("k2")}
+			must(coll.Actions().Get(g1).Get(g2).Do(ctx))
+			if g1.Val != 1 || g2.Val != 2 {
+				t.Errorf("got Val %d, %d, want 1, 2", g1.Val, g2.Val)
+			}
+
+			// A string ID with the same bytes is a different document.
+			must(coll.Put(ctx, map[string]interface{}{"ID": "k1", "Val": 10}))
+			gs, gb := map[string]interface{}{"ID": "k1"}, map[string]interface{}{"ID": []byte("k1")}
+			must(coll.Actions().Get(gs).Get(gb).Do(ctx))
+			if gs["Val"] != int64(10) || gb["Val"] != int64(1) {
+				t.Errorf("string ID got Val %v, binary ID got Val %v, want 10, 1", gs["Val"], gb["Val"])
+			}
+			must(coll.Delete(ctx, map[string]interface{}{"ID": "k1"}))
+
+			must(coll.Update(ctx, &S{ID: []byte("k1")}, docstore.Mods{"Val": 5}))
+			got := &S{ID: []byte("k1")}
+			must(coll.Get(ctx, got))
+			if got.Val != 5 {
+				t.Errorf("after Update got Val %d, want 5", got.Val)
+			}
+
+			// A document read by a query can be written back.
+			var q S
+			must(coll.Query().Where("Val", "=", 2).Get(ctx).Next(ctx, &q))
+			if string(q.ID) != "k2" {
+				t.Fatalf("query got ID %q, want k2", q.ID)
+			}
+			must(coll.Delete(ctx, &q))
+			if err := coll.Get(ctx, &S{ID: []byte("k2")}); gcerrors.Code(err) != gcerrors.NotFound {
+				t.Errorf("Get after Delete: got %v, want NotFound", err)
+			}
+		})
+	}
 }
