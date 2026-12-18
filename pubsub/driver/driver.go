@@ -133,6 +133,17 @@ type Topic interface {
 	Close() error
 }
 
+// ReceiveErrorClassifier lets a subscription report transient receive errors
+// to the caller while keeping the subscription usable. Receive reports at
+// most one such error per prefetch.
+type ReceiveErrorClassifier interface {
+	// IsTransientReceiveError reports whether the caller can retry Receive
+	// on the same subscription. The portable API first retries ReceiveBatch
+	// while [Subscription.IsRetryable] returns true. To let the caller decide
+	// when to retry, return false from IsRetryable and true from this method.
+	IsTransientReceiveError(err error) bool
+}
+
 // Subscription receives published messages.
 // Drivers may optionally also implement io.Closer; Close will be called
 // when the pubsub.Subscription is Shutdown.
@@ -140,9 +151,9 @@ type Subscription interface {
 	// ReceiveBatch should return a batch of messages that have queued up
 	// for the subscription on the server, up to maxMessages.
 	//
-	// If there is a transient failure, this method should not retry but
-	// should return a nil slice and an error. The concrete API will take
-	// care of retry logic.
+	// On failure, return a nil slice and an error. After any retries by
+	// the underlying client, use IsRetryable for automatic retries by the
+	// portable API or [ReceiveErrorClassifier] for caller-managed retries.
 	//
 	// If no messages are currently available, this method should block for
 	// no more than about 1 second. It can return an empty
@@ -198,7 +209,8 @@ type Subscription interface {
 	// pubsub.NewSubscription.
 	SendNacks(ctx context.Context, ackIDs []AckID) error
 
-	// IsRetryable should report whether err can be retried.
+	// IsRetryable reports whether the portable API should retry automatically.
+	// See [ReceiveErrorClassifier] for failures the caller can retry.
 	// err will always be a non-nil error returned from ReceiveBatch or SendAcks.
 	IsRetryable(err error) bool
 

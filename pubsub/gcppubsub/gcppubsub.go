@@ -16,6 +16,10 @@
 // PubSub. Use OpenTopic to construct a *pubsub.Topic, and/or OpenSubscription
 // to construct a *pubsub.Subscription.
 //
+// If Pull reports ResourceExhausted or the SDK times out during backoff,
+// Receive returns an error matching [pubsub.ErrTransientReceive]. The caller
+// can back off and call Receive again on the same subscription.
+//
 // # URLs
 //
 // For pubsub.OpenTopic and pubsub.OpenSubscription, gcppubsub registers
@@ -51,6 +55,7 @@ package gcppubsub // import "gocloud.dev/pubsub/gcppubsub"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -611,9 +616,16 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 
 // IsRetryable implements driver.Subscription.IsRetryable.
 func (s *subscription) IsRetryable(err error) bool {
-	// The client mostly handles retries, but does not
-	// include DeadlineExceeded for some reason.
+	// Keep retrying gRPC DeadlineExceeded automatically.
 	return s.ErrorCode(err) == gcerrors.DeadlineExceeded
+}
+
+// IsTransientReceiveError implements driver.ReceiveErrorClassifier.
+func (s *subscription) IsTransientReceiveError(err error) bool {
+	// Pull can time out during SDK backoff and return a plain context
+	// deadline error even while the caller's context is still active.
+	return s.ErrorCode(err) == gcerrors.ResourceExhausted ||
+		(errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled))
 }
 
 // As implements driver.Subscription.As.
