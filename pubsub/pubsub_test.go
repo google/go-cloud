@@ -509,7 +509,7 @@ func TestSurfaceTransientPrefetchErrors(t *testing.T) {
 		sub := NewSubscription(ds, &batcher.Options{MaxHandlers: 2, MaxBatchSize: 2}, nil)
 		defer shutdownSubscription(ctx, t, sub)
 
-		// Both parallel prefetches fail while one message is still buffered.
+		// Both calls in one prefetch fail while a message is still buffered.
 		sub.runningBatchSize = 4
 		sub.q = []*driver.Message{{Body: []byte("a")}, {Body: []byte("b")}}
 		for _, want := range []string{"a", "b"} {
@@ -528,15 +528,14 @@ func TestSurfaceTransientPrefetchErrors(t *testing.T) {
 		if _, err := sub.Receive(canceled); !errors.Is(err, context.Canceled) {
 			t.Fatalf("canceled Receive: %v", err)
 		}
-		for range 2 {
-			_, err := sub.Receive(ctx)
-			if !errors.Is(err, ErrTransientReceive) || !errors.Is(err, errRetry) || gcerrors.Code(err) != gcerrors.ResourceExhausted {
-				t.Fatalf("got %v, want transient ResourceExhausted wrapping errRetry", err)
-			}
+		// Report one error for the two failed calls, then let the caller retry.
+		_, err := sub.Receive(ctx)
+		if !errors.Is(err, ErrTransientReceive) || !errors.Is(err, errRetry) || gcerrors.Code(err) != gcerrors.ResourceExhausted {
+			t.Fatalf("got %v, want transient ResourceExhausted wrapping errRetry", err)
 		}
 		synctest.Wait()
 		if ds.calls != 2 {
-			t.Fatalf("got %d fetches before caller retry, want 2", ds.calls)
+			t.Fatalf("got %d ReceiveBatch calls before caller retry, want 2", ds.calls)
 		}
 		m, err := sub.Receive(ctx)
 		if err != nil {
@@ -544,6 +543,93 @@ func TestSurfaceTransientPrefetchErrors(t *testing.T) {
 		}
 		m.Ack()
 	})
+}
+
+type staggeredReceiveSub struct {
+	surfacingSub
+	started   atomic.Int32
+	secondErr chan error
+}
+
+func (s *staggeredReceiveSub) ReceiveBatch(ctx context.Context, _ int) ([]*driver.Message, error) {
+	switch s.started.Add(1) {
+	case 1:
+		return nil, errRetry
+	case 2:
+		select {
+		case err := <-s.secondErr:
+			return nil, err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	default:
+		return []*driver.Message{{Body: []byte("ok")}}, nil
+	}
+}
+
+func TestLateTransientInSamePrefetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		ds := &staggeredReceiveSub{secondErr: make(chan error)}
+		sub := NewSubscription(ds, &batcher.Options{MaxHandlers: 2, MaxBatchSize: 1}, nil)
+		defer shutdownSubscription(ctx, t, sub)
+		sub.runningBatchSize = 2
+		if _, err := sub.Receive(ctx); !errors.Is(err, ErrTransientReceive) {
+			t.Fatalf("got %v, want a transient error", err)
+		}
+
+		// The second call fails after the first error has been consumed.
+		ds.secondErr <- errRetry
+		synctest.Wait()
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatalf("got %v, want a message from the next prefetch", err)
+		}
+		m.Ack()
+	})
+}
+
+func TestPermanentErrorTakesPrecedenceOverPendingTransient(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		ds := &staggeredReceiveSub{secondErr: make(chan error)}
+		sub := NewSubscription(ds, &batcher.Options{MaxHandlers: 2, MaxBatchSize: 1}, nil)
+		defer shutdownSubscription(ctx, t, sub)
+
+		// Start a prefetch without consuming the first call's transient error.
+		sub.runningBatchSize = 2
+		sub.q = []*driver.Message{{Body: []byte("buffered")}}
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Ack()
+		synctest.Wait()
+		if got := len(sub.transientErrs); got != 1 {
+			t.Fatalf("got %d pending transient errors, want 1", got)
+		}
+
+		// The other call in the same prefetch now fails permanently.
+		ds.secondErr <- errDriver
+		synctest.Wait()
+		for i := range 2 {
+			if _, err := sub.Receive(ctx); !errors.Is(err, errDriver) || errors.Is(err, ErrTransientReceive) {
+				t.Fatalf("Receive %d: got %v, want permanent driver error", i+1, err)
+			}
+		}
+	})
+}
+
+func TestTransientInSeparatePrefetches(t *testing.T) {
+	ctx := t.Context()
+	ds := &surfacingSub{failSub{fail: true}}
+	sub := NewSubscription(ds, &batcher.Options{MaxHandlers: 1, MaxBatchSize: 1}, nil)
+	defer shutdownSubscription(ctx, t, sub)
+	for i := range nRetryCalls {
+		if _, err := sub.Receive(ctx); !errors.Is(err, ErrTransientReceive) {
+			t.Fatalf("prefetch %d: got %v, want a transient error", i+1, err)
+		}
+	}
 }
 
 // TestBatchSizeDecay verifies that the batch size decays when no messages are available.

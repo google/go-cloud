@@ -840,7 +840,8 @@ type SubscriptionOptions struct {
 // there is no check for this.
 //
 // If ReceiveMessage still fails with a retryable error after the AWS SDK
-// finishes retrying, Receive returns an error matching [pubsub.ErrTransientReceive].
+// finishes retrying, Receive reports at most one error matching
+// [pubsub.ErrTransientReceive] per prefetch.
 // The caller can back off and call Receive again on the same subscription.
 func OpenSubscription(ctx context.Context, client *sqs.Client, qURL string, opts *SubscriptionOptions) *pubsub.Subscription {
 	if opts == nil {

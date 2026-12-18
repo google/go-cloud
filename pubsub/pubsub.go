@@ -386,7 +386,7 @@ type Subscription struct {
 	mu               sync.Mutex        // protects everything below
 	q                []*driver.Message // local queue of messages downloaded from server
 	err              error             // permanent error
-	transientErrs    []error           // reported once each after draining q
+	transientErrs    []error           // at most one per fetch, reported after draining q
 	unreportedAckErr error             // permanent error from background SendAcks that hasn't been returned to the user yet
 	waitc            chan struct{}     // for goroutines waiting on ReceiveBatch
 	fetches          int               // number of fetches (getNextBatch calls) in flight
@@ -519,8 +519,10 @@ func (s *Subscription) updateBatchSize() int {
 //
 // Receive retries errors marked for automatic retry by the driver with backoff.
 // Some drivers, including AWS SQS, report transient failures after the underlying
-// client finishes retrying. Receive returns buffered messages first, then reports
-// each failure to one caller. If errors.Is(err, ErrTransientReceive), the caller
+// client finishes retrying. A single prefetch can make multiple parallel requests.
+// Receive returns buffered messages first, then reports only the first transient
+// error observed in each prefetch to at most one caller. A permanent error or
+// shutdown takes precedence. If errors.Is(err, ErrTransientReceive), the caller
 // can back off and call Receive again on the same Subscription.
 //
 // Other errors indicate one of the following:
@@ -605,6 +607,7 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 				}
 				resultChannel := s.getNextBatch(batches)
 				gotMsgs := false
+				queuedTransient := false
 				returned := 0
 				for batch := range resultChannel {
 					s.mu.Lock()
@@ -616,7 +619,11 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 					}
 					returned++
 					s.callsInFlight--
-					if batch.transientErr != nil {
+					// Avoid repeated caller backoff for failures from the same fetch,
+					// even if a caller has already consumed the first error.
+					firstTransient := batch.transientErr != nil && !queuedTransient
+					if firstTransient {
+						queuedTransient = true
 						s.transientErrs = append(s.transientErrs, batch.transientErr)
 					} else if len(batch.msgs) > 0 {
 						s.q = append(s.q, batch.msgs...)
@@ -627,7 +634,7 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 							}
 						}
 					}
-					if len(batch.msgs) > 0 || batch.transientErr != nil {
+					if len(batch.msgs) > 0 || firstTransient {
 						// Wake all waiters to check for messages or pending errors.
 						close(s.waitc)
 						s.waitc = make(chan struct{})

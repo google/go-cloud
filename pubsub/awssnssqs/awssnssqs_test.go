@@ -804,6 +804,7 @@ func TestSQSReceiveRetry(t *testing.T) {
 		wantRetry bool
 	}{
 		{"ServiceUnavailable", http.StatusServiceUnavailable, true},
+		{"RequestThrottled", http.StatusBadRequest, true},
 		{"AccessDenied", http.StatusForbidden, false},
 	} {
 		t.Run(tc.code, func(t *testing.T) {
