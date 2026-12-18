@@ -16,10 +16,8 @@ package pubsub_test
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"time"
 
 	"gocloud.dev/pubsub"
 
@@ -58,12 +56,8 @@ func ExampleSubscription_Receive() {
 	// Loop on received messages.
 	for {
 		msg, err := subscription.Receive(ctx)
-		if errors.Is(err, pubsub.ErrTransientReceive) {
-			// Back off before retrying on this subscription.
-			time.Sleep(time.Second)
-			continue
-		}
 		if err != nil {
+			// Errors from Receive indicate that Receive will no longer succeed.
 			log.Printf("Receiving message: %v", err)
 			break
 		}
@@ -88,15 +82,8 @@ func ExampleSubscription_Receive_concurrent() {
 recvLoop:
 	for {
 		msg, err := subscription.Receive(ctx)
-		if errors.Is(err, pubsub.ErrTransientReceive) {
-			select {
-			case <-time.After(time.Second):
-				continue
-			case <-ctx.Done():
-				break recvLoop
-			}
-		}
 		if err != nil {
+			// Errors from Receive indicate that Receive will no longer succeed.
 			log.Printf("Receiving message: %v", err)
 			break
 		}

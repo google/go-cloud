@@ -365,10 +365,6 @@ var (
 	OpenTelemetryViews = gcdkotel.Views(pkgName)
 )
 
-// ErrTransientReceive identifies a retryable receive failure returned to the
-// caller. Use errors.Is to check for it before retrying on the same Subscription.
-var ErrTransientReceive = errors.New("pubsub: transient receive error")
-
 // Subscription receives published messages.
 type Subscription struct {
 	driver driver.Subscription
@@ -386,7 +382,6 @@ type Subscription struct {
 	mu               sync.Mutex        // protects everything below
 	q                []*driver.Message // local queue of messages downloaded from server
 	err              error             // permanent error
-	transientErrs    []error           // at most one per fetch, reported after draining q
 	unreportedAckErr error             // permanent error from background SendAcks that hasn't been returned to the user yet
 	waitc            chan struct{}     // for goroutines waiting on ReceiveBatch
 	fetches          int               // number of fetches (getNextBatch calls) in flight
@@ -517,15 +512,8 @@ func (s *Subscription) updateBatchSize() int {
 // blocking and polling if none are available. It can be called
 // concurrently from multiple goroutines.
 //
-// Receive retries errors marked for automatic retry by the driver with backoff.
-// Some drivers report transient failures after the underlying client finishes
-// retrying. A single prefetch can make multiple parallel requests.
-// Receive returns buffered messages first, then reports only the first transient
-// error observed in each prefetch to at most one caller. A permanent error or
-// shutdown takes precedence. If errors.Is(err, ErrTransientReceive), the caller
-// can back off and call Receive again on the same Subscription.
-//
-// Other errors indicate one of the following:
+// Receive retries retryable errors from the underlying driver forever.
+// Therefore, if Receive returns an error, either:
 //
 //  1. It is a non-retryable error from the underlying driver, either from
 //     an attempt to fetch more messages or from an attempt to ack messages.
@@ -534,8 +522,14 @@ func (s *Subscription) updateBatchSize() int {
 //     application should log the error and either recreate the Subscription,
 //     or exit.
 //
-//  2. The provided ctx is done. Receive returns ctx.Err() and may be called
-//     again with a fresh context.
+//  2. The provided ctx is Done. Error() on the returned error will include both
+//     the ctx error and the underlying driver error, and ErrorAs on it
+//     can access the underlying driver error type if needed. Receive may
+//     be called again with a fresh ctx.
+//
+// Callers can distinguish between the two by checking if the ctx they passed
+// is Done, or via xerrors.Is(err, context.DeadlineExceeded or context.Canceled)
+// on the returned error.
 //
 // The Ack method of the returned Message must be called once the message has
 // been processed, to prevent it from being received again.
@@ -561,21 +555,12 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 			return nil, err
 		}
 
-		if len(s.q) == 0 && len(s.transientErrs) > 0 {
-			err := s.transientErrs[0]
-			s.transientErrs[0] = nil
-			s.transientErrs = s.transientErrs[1:]
-			return nil, fmt.Errorf("%w: %w", ErrTransientReceive, err)
-		}
-
 		maxCalls := 1
 		if s.recvBatchOpts != nil && s.recvBatchOpts.MaxHandlers > 1 {
 			maxCalls = s.recvBatchOpts.MaxHandlers
 		}
-		// Pause prefetch while a caller still needs to observe a transient error.
-		prefetch := s.fetches == 0 && float64(len(s.q)) <= s.runningBatchSize*prefetchRatio
-		fetchMore := s.fetches < maxFetches && len(s.q) == 0 && s.fetchesNoMsgs == 0 && s.callsInFlight < maxCalls
-		if len(s.transientErrs) == 0 && (prefetch || fetchMore) {
+		if (s.fetches == 0 && float64(len(s.q)) <= s.runningBatchSize*prefetchRatio) ||
+			(s.fetches < maxFetches && len(s.q) == 0 && s.fetchesNoMsgs == 0 && s.callsInFlight < maxCalls) {
 			// We think we're going to run out of messages in expectedReceiveBatchDuration,
 			// and there's no outstanding ReceiveBatch call, so initiate one in the
 			// background. Or, we've run out, and the fetch in flight is only waiting
@@ -607,39 +592,36 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 				}
 				resultChannel := s.getNextBatch(batches)
 				gotMsgs := false
-				queuedTransient := false
 				returned := 0
-				for batch := range resultChannel {
-					s.mu.Lock()
-					if batch.err != nil {
-						// The group reports a permanent error after all calls finish.
-						s.err = batch.err
+				for msgsOrError := range resultChannel {
+					if msgsOrError.err == nil {
+						returned++
+						s.mu.Lock()
+						s.callsInFlight--
 						s.mu.Unlock()
-						continue
 					}
-					returned++
-					s.callsInFlight--
-					// Avoid repeated caller backoff for failures from the same fetch,
-					// even if a caller has already consumed the first error.
-					firstTransient := batch.transientErr != nil && !queuedTransient
-					if firstTransient {
-						queuedTransient = true
-						s.transientErrs = append(s.transientErrs, batch.transientErr)
-					} else if len(batch.msgs) > 0 {
-						s.q = append(s.q, batch.msgs...)
+					if len(msgsOrError.msgs) > 0 {
+						// messages received from channel
+						s.mu.Lock()
+						s.q = append(s.q, msgsOrError.msgs...)
 						if !gotMsgs {
 							gotMsgs = true
 							if !capped {
 								s.fetchesNoMsgs--
 							}
 						}
-					}
-					if len(batch.msgs) > 0 || firstTransient {
-						// Wake all waiters to check for messages or pending errors.
+						// Wake all waiters, not just one; the batch may have
+						// enough messages for all of them.
 						close(s.waitc)
 						s.waitc = make(chan struct{})
+						s.mu.Unlock()
+					} else if msgsOrError.err != nil {
+						// err can receive message only after batch group completes
+						// Non-retryable error from ReceiveBatch -> permanent error
+						s.mu.Lock()
+						s.err = msgsOrError.err
+						s.mu.Unlock()
 					}
-					s.mu.Unlock()
 				}
 				// batch reception finished
 				s.mu.Lock()
@@ -716,9 +698,8 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 }
 
 type msgsOrError struct {
-	msgs         []*driver.Message
-	err          error
-	transientErr error
+	msgs []*driver.Message
+	err  error
 }
 
 // getNextBatch gets the next batch of messages from the server. It will return a channel that will itself return the
@@ -739,11 +720,6 @@ func (s *Subscription) getNextBatch(batches []int) chan msgsOrError {
 				return err
 			})
 			if err != nil {
-				if c, ok := s.driver.(driver.ReceiveErrorClassifier); ok && c.IsTransientReceiveError(err) {
-					// A transient failure must not cancel other batches in the group.
-					result <- msgsOrError{transientErr: wrapError(s.driver, err)}
-					return nil
-				}
 				return wrapError(s.driver, err)
 			}
 			result <- msgsOrError{msgs: msgs}

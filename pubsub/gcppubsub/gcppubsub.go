@@ -16,10 +16,6 @@
 // PubSub. Use OpenTopic to construct a *pubsub.Topic, and/or OpenSubscription
 // to construct a *pubsub.Subscription.
 //
-// If Pull reports ResourceExhausted or the SDK times out during backoff,
-// Receive returns an error matching [pubsub.ErrTransientReceive]. The caller
-// can back off and call Receive again on the same subscription.
-//
 // # URLs
 //
 // For pubsub.OpenTopic and pubsub.OpenSubscription, gcppubsub registers
@@ -69,15 +65,18 @@ import (
 	raw "cloud.google.com/go/pubsub/apiv1"
 	pb "cloud.google.com/go/pubsub/apiv1/pubsubpb"
 	"github.com/google/wire"
+	"github.com/googleapis/gax-go/v2"
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/gcp"
 	"gocloud.dev/internal/gcerr"
+	"gocloud.dev/internal/retry"
 	"gocloud.dev/internal/useragent"
 	"gocloud.dev/pubsub"
 	"gocloud.dev/pubsub/batcher"
 	"gocloud.dev/pubsub/driver"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/credentials/oauth"
@@ -542,7 +541,16 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 		ReturnImmediately: returnImmediately,
 		MaxMessages:       int32(maxMessages),
 	}
-	resp, err := s.client.Pull(ctx, req)
+	// The SDK can return ResourceExhausted as-is, or context.DeadlineExceeded
+	// when its own retry timeout expires. Retry these Pull failures with
+	// backoff while the receive context is active.
+	var resp *pb.PullResponse
+	err := retry.Call(ctx, gax.Backoff{}, func(err error) bool {
+		return status.Code(err) == codes.ResourceExhausted || errors.Is(err, context.DeadlineExceeded)
+	}, func() (err error) {
+		resp, err = s.client.Pull(ctx, req)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -616,16 +624,9 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 
 // IsRetryable implements driver.Subscription.IsRetryable.
 func (s *subscription) IsRetryable(err error) bool {
-	// Keep retrying gRPC DeadlineExceeded automatically.
+	// The client mostly handles retries, but does not
+	// include DeadlineExceeded for some reason.
 	return s.ErrorCode(err) == gcerrors.DeadlineExceeded
-}
-
-// IsTransientReceiveError implements driver.ReceiveErrorClassifier.
-func (s *subscription) IsTransientReceiveError(err error) bool {
-	// Pull can time out during SDK backoff and return a plain context
-	// deadline error even while the caller's context is still active.
-	return s.ErrorCode(err) == gcerrors.ResourceExhausted ||
-		(errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled))
 }
 
 // As implements driver.Subscription.As.

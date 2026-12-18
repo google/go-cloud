@@ -346,11 +346,11 @@ func TestOpenTopic(t *testing.T) {
 	}
 }
 
-func TestReceiveAfterPullError(t *testing.T) {
+func TestReceiveRetriesTransientPullErrors(t *testing.T) {
 	for _, tc := range []struct {
-		name          string
-		pullErr       error
-		wantTransient bool
+		name      string
+		pullErr   error
+		wantRetry bool
 	}{
 		{"throttled", status.Error(codes.ResourceExhausted, "throttled"), true},
 		{"SDK timeout", context.DeadlineExceeded, true},
@@ -388,23 +388,19 @@ func TestReceiveAfterPullError(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			_, err = sub.Receive(ctx)
-			if !errors.Is(err, tc.pullErr) || pulls.Load() != 1 {
-				t.Fatalf("Receive returned %v after %d pulls, want %v after one pull", err, pulls.Load(), tc.pullErr)
-			}
-			if got := errors.Is(err, pubsub.ErrTransientReceive); got != tc.wantTransient {
-				t.Fatalf("transient = %t, want %t for %v", got, tc.wantTransient, err)
-			}
-
-			m, next := sub.Receive(ctx)
-			if !tc.wantTransient {
+			m, err := sub.Receive(ctx)
+			if !tc.wantRetry {
+				if !errors.Is(err, tc.pullErr) || pulls.Load() != 1 {
+					t.Fatalf("Receive returned %v after %d pulls, want %v after one pull", err, pulls.Load(), tc.pullErr)
+				}
+				_, next := sub.Receive(ctx)
 				if next != err || pulls.Load() != 1 {
 					t.Fatalf("second Receive returned %v after %d pulls, want the same error without another pull", next, pulls.Load())
 				}
 				return
 			}
-			if next != nil {
-				t.Fatal(next)
+			if err != nil {
+				t.Fatal(err)
 			}
 			m.Ack()
 			if got := string(m.Body); got != "recovered" || pulls.Load() != 2 {
