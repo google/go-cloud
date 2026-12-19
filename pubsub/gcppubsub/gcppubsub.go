@@ -51,6 +51,7 @@ package gcppubsub // import "gocloud.dev/pubsub/gcppubsub"
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -64,15 +65,18 @@ import (
 	raw "cloud.google.com/go/pubsub/apiv1"
 	pb "cloud.google.com/go/pubsub/apiv1/pubsubpb"
 	"github.com/google/wire"
+	"github.com/googleapis/gax-go/v2"
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/gcp"
 	"gocloud.dev/internal/gcerr"
+	"gocloud.dev/internal/retry"
 	"gocloud.dev/internal/useragent"
 	"gocloud.dev/pubsub"
 	"gocloud.dev/pubsub/batcher"
 	"gocloud.dev/pubsub/driver"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/credentials/oauth"
@@ -537,7 +541,16 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 		ReturnImmediately: returnImmediately,
 		MaxMessages:       int32(maxMessages),
 	}
-	resp, err := s.client.Pull(ctx, req)
+	// The SDK can return ResourceExhausted as-is, or context.DeadlineExceeded
+	// when its own retry timeout expires. Retry these Pull failures with
+	// backoff while the receive context is active.
+	var resp *pb.PullResponse
+	err := retry.Call(ctx, gax.Backoff{}, func(err error) bool {
+		return status.Code(err) == codes.ResourceExhausted || errors.Is(err, context.DeadlineExceeded)
+	}, func() (err error) {
+		resp, err = s.client.Pull(ctx, req)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
