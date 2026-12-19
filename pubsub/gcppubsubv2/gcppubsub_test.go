@@ -533,6 +533,67 @@ func TestOpenWithFullPath(t *testing.T) {
 	})
 }
 
+type failingReceiveStream struct {
+	grpc.ClientStream
+	err error
+}
+
+func (s failingReceiveStream) RecvMsg(any) error { return s.err }
+
+func TestReceiveDoesNotRestartStreamAfterPermissionDenied(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	srv := pstest.NewServer()
+	defer func() { _ = srv.Close() }()
+
+	var streams atomic.Int32
+	intercept := func(ctx context.Context, desc *grpc.StreamDesc, cc *grpc.ClientConn, method string, streamer grpc.Streamer, opts ...grpc.CallOption) (grpc.ClientStream, error) {
+		stream, err := streamer(ctx, desc, cc, method, opts...)
+		if err == nil && method == pubsubpb.Subscriber_StreamingPull_FullMethodName && streams.Add(1) == 1 {
+			return failingReceiveStream{stream, status.Error(codes.PermissionDenied, "stream stopped")}, nil
+		}
+		return stream, err
+	}
+	conn, err := grpc.NewClient(srv.Addr, grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithStreamInterceptor(intercept))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	client, err := Client(ctx, projectID, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+	topic, cleanup, err := createTopic(ctx, client, "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	driverSub, cleanup, err := createSubscription(ctx, client, topic, "sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	sub := pubsub.NewSubscription(driverSub, nil, nil)
+	defer shutdownSubscription(t.Context(), t, sub)
+	_, err = sub.Receive(ctx)
+	if got := status.Code(err); got != codes.PermissionDenied {
+		t.Fatalf("Receive returned %v, want PermissionDenied", err)
+	}
+	if _, next := sub.Receive(ctx); next != err {
+		t.Fatalf("second Receive returned %v, want the same permanent error", next)
+	}
+
+	ds := driverSub.(*subscription)
+	ds.mu.Lock()
+	receiving := ds.receiving
+	ds.mu.Unlock()
+	if receiving || streams.Load() != 1 {
+		t.Fatalf("started another stream after PermissionDenied (receiving=%t, streams=%d)", receiving, streams.Load())
+	}
+}
+
 func TestShutdownNacksBufferedMessages(t *testing.T) {
 	ctx := context.Background()
 	srv := pstest.NewServer()
