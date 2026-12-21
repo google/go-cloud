@@ -79,14 +79,23 @@ func TestListenAndServeTLS(t *testing.T) {
 }
 
 func TestListenAndServeTLSDefaultDriver(t *testing.T) {
-	for name, opts := range map[string]*Options{"nil Options": nil, "no Driver": {}} {
-		s := New(http.NotFoundHandler(), opts)
-		// The default driver should get as far as loading the certificate,
-		// which doesn't exist.
-		err := s.ListenAndServeTLS("127.0.0.1:0", certFile, keyFile)
-		if !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("%s: got error %v, want a file not found error", name, err)
-		}
+	tests := []struct {
+		name string
+		opts *Options
+	}{
+		{name: "nil Options", opts: nil},
+		{name: "no Driver", opts: &Options{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(http.NotFoundHandler(), tc.opts)
+			// The default driver should get as far as loading the
+			// certificate, which doesn't exist.
+			err := s.ListenAndServeTLS("127.0.0.1:0", certFile, keyFile)
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("got error %v, want a file not found error", err)
+			}
+		})
 	}
 }
 
