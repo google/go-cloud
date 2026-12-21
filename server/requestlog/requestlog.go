@@ -197,6 +197,13 @@ func (r *responseStats) WriteHeader(statusCode int) {
 	if r.code != 0 {
 		return
 	}
+	if statusCode >= 100 && statusCode <= 199 && statusCode != http.StatusSwitchingProtocols {
+		// An informational response, such as 103 Early Hints. A handler may
+		// send any number of these before the final response, so pass it
+		// through without recording it as the response's status.
+		r.w.WriteHeader(statusCode)
+		return
+	}
 	r.hsize = headerSize(r.w.Header())
 	r.w.WriteHeader(statusCode)
 	r.code = statusCode

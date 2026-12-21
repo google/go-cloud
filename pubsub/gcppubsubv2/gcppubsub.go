@@ -529,6 +529,11 @@ func openSubscription(subscriber *raw.Subscriber, opts *SubscriptionOptions) *su
 func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*driver.Message, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Return the pending error before opening another stream.
+	if err := s.receiveErr; err != nil {
+		s.receiveErr = nil
+		return nil, err
+	}
 	if !s.receiving {
 		// Start up the goroutine that calls Receive.
 		s.receiving = true
@@ -579,8 +584,7 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 					rawm.Nack()
 				}
 			})
-			// Receive returned. Either we're shutting down, or there's a permanent error.
-			// Either way, reset so that if ReceiveBatch is called again, we'll retry.
+			// Save the error for the next call to ReceiveBatch.
 			s.mu.Lock()
 			if !errors.Is(err, context.Canceled) {
 				s.receiveErr = err
@@ -592,10 +596,6 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 
 	// Return up to maxMessages from the buffer.
 	var dms []*driver.Message
-	if err := s.receiveErr; err != nil {
-		s.receiveErr = nil
-		return nil, err
-	}
 	if len(s.dms) <= maxMessages {
 		dms = s.dms
 		s.dms = nil

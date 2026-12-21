@@ -18,7 +18,7 @@ go 1.26.0
 
 require (
 	github.com/rabbitmq/amqp091-go v1.15.0
-	gocloud.dev v0.50.0
+	gocloud.dev v0.51.0
 )
 
 require (

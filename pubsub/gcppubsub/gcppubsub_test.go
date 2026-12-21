@@ -16,11 +16,13 @@ package gcppubsub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	raw "cloud.google.com/go/pubsub/apiv1"
 	"cloud.google.com/go/pubsub/apiv1/pubsubpb"
@@ -29,7 +31,9 @@ import (
 	"gocloud.dev/pubsub"
 	"gocloud.dev/pubsub/driver"
 	"gocloud.dev/pubsub/drivertest"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
@@ -339,6 +343,70 @@ func TestOpenTopic(t *testing.T) {
 	_, err = OpenTopicByPath(pc, "my-topic", nil)
 	if err == nil {
 		t.Error("got nil, want error")
+	}
+}
+
+func TestReceiveRetriesTransientPullErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		pullErr   error
+		wantRetry bool
+	}{
+		{"throttled", status.Error(codes.ResourceExhausted, "throttled"), true},
+		{"SDK timeout", context.DeadlineExceeded, true},
+		{"permission denied", status.Error(codes.PermissionDenied, "denied"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Fail the first Pull, then return a message on the next request.
+			var pulls atomic.Int32
+			intercept := func(_ context.Context, _ string, req, resp any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+				if _, ok := req.(*pubsubpb.PullRequest); !ok {
+					return nil // Acknowledge or ModifyAckDeadline.
+				}
+				if pulls.Add(1) == 1 {
+					return tc.pullErr
+				}
+				resp.(*pubsubpb.PullResponse).ReceivedMessages = []*pubsubpb.ReceivedMessage{{
+					AckId: "ack", Message: &pubsubpb.PubsubMessage{Data: []byte("recovered")},
+				}}
+				return nil
+			}
+			conn, err := grpc.NewClient("passthrough:///test",
+				grpc.WithTransportCredentials(insecure.NewCredentials()),
+				grpc.WithUnaryInterceptor(intercept))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = conn.Close() }()
+			client, err := SubscriberClient(t.Context(), conn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			sub := OpenSubscription(client, projectID, "sub", nil)
+			defer shutdownSubscription(t.Context(), t, sub)
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			m, err := sub.Receive(ctx)
+			if !tc.wantRetry {
+				if !errors.Is(err, tc.pullErr) || pulls.Load() != 1 {
+					t.Fatalf("Receive returned %v after %d pulls, want %v after one pull", err, pulls.Load(), tc.pullErr)
+				}
+				_, next := sub.Receive(ctx)
+				if next != err || pulls.Load() != 1 {
+					t.Fatalf("second Receive returned %v after %d pulls, want the same error without another pull", next, pulls.Load())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Ack()
+			if got := string(m.Body); got != "recovered" || pulls.Load() != 2 {
+				t.Errorf("got %q after %d pulls, want recovered after two pulls", got, pulls.Load())
+			}
+		})
 	}
 }
 
