@@ -656,6 +656,7 @@ func (b *bucket) Copy(ctx context.Context, dstKey, srcKey string, opts *driver.C
 			if ctx.Err() != nil || nErrors == 3 {
 				return err
 			}
+			continue
 		}
 		copyStatus = *propertiesResp.CopyStatus
 	}
