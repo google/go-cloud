@@ -1009,13 +1009,17 @@ func TestCopyPollError(t *testing.T) {
 		// headStatus and headCode describe each failed GetProperties.
 		headStatus int
 		headCode   string
-		// sdkRetries keeps the SDK's default retry policy.
-		sdkRetries bool
-		wantCode   gcerrors.ErrorCode
+		// defaultRetry keeps the SDK's default retry policy, which doesn't retry 404.
+		defaultRetry bool
+		wantErr      bool
+		// wantCode, if set, is the gcerrors code Copy should return.
+		wantCode gcerrors.ErrorCode
+		// wantHeads, if set, is the number of GetProperties calls.
+		wantHeads int32
 	}{
-		{name: "a failed poll is retried", headErrors: 1, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy"},
-		{name: "three failed polls return the error", headErrors: 3, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantCode: gcerrors.Unknown},
-		{name: "destination deleted during the copy", headErrors: 3, headStatus: http.StatusNotFound, headCode: "BlobNotFound", sdkRetries: true, wantCode: gcerrors.NotFound},
+		{name: "a failed poll is retried", headErrors: 1, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantHeads: 2},
+		{name: "three failed polls return the error", headErrors: 3, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantErr: true, wantHeads: 3},
+		{name: "destination deleted during the copy", headErrors: 3, headStatus: http.StatusNotFound, headCode: "BlobNotFound", defaultRetry: true, wantErr: true, wantCode: gcerrors.NotFound},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1050,7 +1054,7 @@ func TestCopyPollError(t *testing.T) {
 			clientOpts := azcore.ClientOptions{
 				Transport: &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, target: target}},
 			}
-			if !tc.sdkRetries {
+			if !tc.defaultRetry {
 				// Let each failed GetProperties reach Copy.
 				clientOpts.Retry = policy.RetryOptions{MaxRetries: -1}
 			}
@@ -1068,18 +1072,23 @@ func TestCopyPollError(t *testing.T) {
 			defer closeWithErrorCheck(t, b)
 
 			err = b.Copy(ctx, "dst", "src", nil)
-			if tc.wantCode != gcerrors.OK {
-				if err == nil {
-					t.Fatal("got nil error, want the GetProperties error")
+			if tc.wantErr {
+				var rErr *azcore.ResponseError
+				if !b.ErrorAs(err, &rErr) || rErr.StatusCode != tc.headStatus {
+					t.Fatalf("got error %v, want the GetProperties error with status %d", err, tc.headStatus)
 				}
-				if got := gcerrors.Code(err); got != tc.wantCode {
-					t.Errorf("got error code %v, want %v", got, tc.wantCode)
-				}
-				if got := heads.Load(); got != 3 {
-					t.Errorf("got %d GetProperties calls, want 3", got)
+				if tc.wantCode != gcerrors.OK {
+					if got := gcerrors.Code(err); got != tc.wantCode {
+						t.Errorf("got error code %v, want %v", got, tc.wantCode)
+					}
 				}
 			} else if err != nil {
 				t.Fatalf("got error %v, want nil", err)
+			}
+			if tc.wantHeads != 0 {
+				if got := heads.Load(); got != tc.wantHeads {
+					t.Errorf("got %d GetProperties calls, want %d", got, tc.wantHeads)
+				}
 			}
 		})
 	}
