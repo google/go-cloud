@@ -150,12 +150,12 @@ func (srv *Server) ListenAndServe(addr string) error {
 // request logging. If the handler is nil, then http.DefaultServeMux will be used.
 // A configured Requestlogger will log all requests except HealthChecks.
 func (srv *Server) ListenAndServeTLS(addr, certFile, keyFile string) error {
+	srv.init()
 	// Check if the driver implements the optional interface.
 	tlsDriver, ok := srv.driver.(driver.TLSServer)
 	if !ok {
 		return fmt.Errorf("driver %T does not support ListenAndServeTLS", srv.driver)
 	}
-	srv.init()
 	return tlsDriver.ListenAndServeTLS(addr, certFile, keyFile, srv.wrappedHandler)
 }
 
