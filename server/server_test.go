@@ -17,6 +17,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -74,6 +75,27 @@ func TestListenAndServeTLS(t *testing.T) {
 	}
 	if td.handler == nil {
 		t.Error("testDriver must set handler, got nil")
+	}
+}
+
+func TestListenAndServeTLSDefaultDriver(t *testing.T) {
+	tests := []struct {
+		name string
+		opts *Options
+	}{
+		{name: "nil Options", opts: nil},
+		{name: "no Driver", opts: &Options{}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(http.NotFoundHandler(), tc.opts)
+			// The default driver should get as far as loading the
+			// certificate, which doesn't exist.
+			err := s.ListenAndServeTLS("127.0.0.1:0", certFile, keyFile)
+			if !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("got error %v, want a file not found error", err)
+			}
+		})
 	}
 }
 
