@@ -193,7 +193,7 @@ const Scheme = "gcppubsub"
 //
 //   - max_recv_batch_size: sets SubscriptionOptions.MaxBatchSize.
 //   - max_send_batch_size: sets TopicOptions.BatcherOptions.MaxBatchSize.
-//   - nacklazy: sets SubscriberOptions.NackLazy. The value must be parseable by `strconv.ParseBool`.
+//   - nacklazy: sets SubscriptionOptions.NackLazy. The value must be parseable by `strconv.ParseBool`.
 //
 // Currently their use is limited to subscribers.
 type URLOpener struct {
