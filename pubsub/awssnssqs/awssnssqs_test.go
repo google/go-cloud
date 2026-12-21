@@ -27,6 +27,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -36,9 +37,11 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	sqstypes "github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/google/go-cmp/cmp"
 	"gocloud.dev/internal/testing/setup"
 	"gocloud.dev/pubsub"
+	"gocloud.dev/pubsub/batcher"
 	"gocloud.dev/pubsub/driver"
 	"gocloud.dev/pubsub/drivertest"
 )
@@ -846,6 +849,78 @@ func TestSQSReceiveRetry(t *testing.T) {
 			if got := string(msg.Body); got != "recovered" {
 				t.Errorf("received %q, want recovered", got)
 			}
+		})
+	}
+}
+
+func TestSQSAckErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ack     func(*pubsub.Message)
+		status  int
+		body    string
+		wantErr string
+	}{
+		{"Ack/503", (*pubsub.Message).Ack, 503, `{"__type":"ServiceUnavailable"}`, ""},
+		{"Ack/throttled", (*pubsub.Message).Ack, 200, `{"Failed":[{"Id":"1","Code":"RequestThrottled","SenderFault":true}]}`, ""},
+		{"Nack/partial", (*pubsub.Message).Nack, 200, `{"Successful":[{"Id":"1"}],"Failed":[{"Id":"0","Code":"InternalError","SenderFault":false}]}`, ""},
+		{"Nack/stale", (*pubsub.Message).Nack, 200, `{"Failed":[{"Id":"0","Code":"ReceiptHandleIsInvalid","SenderFault":true}]}`, ""},
+		{"Ack/mixed", (*pubsub.Message).Ack, 200, `{"Failed":[{"Id":"0","Code":"RequestThrottled","SenderFault":true},{"Id":"1","Code":"AccessDenied","SenderFault":true}]}`, "AccessDenied"},
+		{"Ack/invalid", (*pubsub.Message).Ack, 200, `{"Failed":[{"Id":"0","Code":"InvalidParameterValue","SenderFault":false}]}`, "InvalidParameterValue"},
+		{"Nack/denied", (*pubsub.Message).Nack, 403, `{"__type":"AccessDenied"}`, "AccessDenied"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var receives, attempts int
+				client := sqs.New(sqs.Options{
+					Region:           region,
+					Credentials:      aws.AnonymousCredentials{},
+					RetryMaxAttempts: 1,
+					HTTPClient: smithyhttp.ClientDoFunc(func(r *http.Request) (*http.Response, error) {
+						w := httptest.NewRecorder()
+						w.Header().Set("Content-Type", "application/x-amz-json-1.0")
+						if r.Header.Get("X-Amz-Target") == "AmazonSQS.ReceiveMessage" {
+							receives++
+							_, _ = fmt.Fprintf(w, `{"Messages":[{"ReceiptHandle":"r%d","Body":"ok"}]}`, receives)
+						} else if receives == 2 {
+							attempts++
+							w.WriteHeader(tc.status)
+							_, _ = fmt.Fprint(w, tc.body)
+						} else {
+							_, _ = fmt.Fprint(w, `{}`) // Ack of the next delivery.
+						}
+						return w.Result(), nil
+					}),
+				})
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				sub := OpenSubscription(ctx, client, "https://sqs.us-east-2.amazonaws.com/123456789012/q", &SubscriptionOptions{
+					ReceiveBatcherOptions: batcher.Options{MaxBatchSize: 1, MaxHandlers: 1},
+					AckBatcherOptions:     batcher.Options{MinBatchSize: 2},
+				})
+				defer shutdownSubscription(ctx, t, sub)
+				for range 2 {
+					m, err := sub.Receive(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					tc.ack(m)
+				}
+				synctest.Wait() // Let the background ack finish before receiving again.
+				if attempts != 1 {
+					t.Errorf("got %d attempts, want 1", attempts)
+				}
+				next, err := sub.Receive(ctx)
+				if tc.wantErr != "" {
+					if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+						t.Fatalf("Receive returned %v, want %s", err, tc.wantErr)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					next.Ack()
+				}
+			})
 		})
 	}
 }

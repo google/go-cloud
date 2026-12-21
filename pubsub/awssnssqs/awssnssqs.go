@@ -71,6 +71,7 @@ import (
 	"fmt"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -993,13 +994,7 @@ func (s *subscription) SendAcks(ctx context.Context, ids []driver.AckID) error {
 	if err != nil {
 		return err
 	}
-	// Note: DeleteMessageBatch doesn't return failures when you try
-	// to Delete an id that isn't found.
-	if numFailed := len(resp.Failed); numFailed > 0 {
-		first := resp.Failed[0]
-		return fmt.Errorf("sqs.DeleteMessageBatch failed for %d message(s): %s, %s", numFailed, aws.ToString(first.Code), aws.ToString(first.Message))
-	}
-	return nil
+	return s.ackBatchError("DeleteMessageBatch", resp.Failed)
 }
 
 // CanNack implements driver.CanNack.
@@ -1022,23 +1017,47 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 	if err != nil {
 		return err
 	}
-	// Note: ChangeMessageVisibilityBatch returns failures when you try to
-	// modify an id that isn't found; drop those.
-	var firstFail sqstypes.BatchResultErrorEntry
-	numFailed := 0
-	for _, fail := range resp.Failed {
-		if aws.ToString(fail.Code) == (&sqstypes.ReceiptHandleIsInvalid{}).ErrorCode() {
-			continue
+	// Ignore visibility changes for stale receipt handles.
+	failed := slices.DeleteFunc(resp.Failed, func(f sqstypes.BatchResultErrorEntry) bool {
+		return aws.ToString(f.Code) == (&sqstypes.ReceiptHandleIsInvalid{}).ErrorCode()
+	})
+	return s.ackBatchError("ChangeMessageVisibilityBatch", failed)
+}
+
+// SQS can return a mix of transient and permanent failures with HTTP 200.
+// A permanent failure must take precedence, regardless of response order.
+func (s *subscription) ackBatchError(operation string, failed []sqstypes.BatchResultErrorEntry) error {
+	var err error
+	for _, f := range failed {
+		entry := &smithy.GenericAPIError{Code: aws.ToString(f.Code), Message: aws.ToString(f.Message), Fault: smithy.FaultClient}
+		if !f.SenderFault {
+			entry.Fault = smithy.FaultServer
 		}
-		if numFailed == 0 {
-			firstFail = fail
+		err = fmt.Errorf("sqs.%s failed for %d message(s): %w", operation, len(failed), entry)
+		if !s.IsTransientAckError(entry) {
+			return err
 		}
-		numFailed++
 	}
-	if numFailed > 0 {
-		return fmt.Errorf("sqs.ChangeMessageVisibilityBatch failed for %d message(s): %s, %s", numFailed, aws.ToString(firstFail.Code), aws.ToString(firstFail.Message))
+	return err
+}
+
+// IsTransientAckError reports whether SQS can redeliver the message after
+// the SDK stops retrying a delete or visibility change.
+func (s *subscription) IsTransientAckError(err error) bool {
+	var op *smithy.OperationError
+	if errors.As(err, &op) {
+		return s.client.Options().Retryer.IsErrorRetryable(op.Err)
 	}
-	return nil
+	// Batch entries have no HTTP status for the SDK to classify.
+	var entry *smithy.GenericAPIError
+	if !errors.As(err, &entry) {
+		return false
+	}
+	switch entry.Code {
+	case "InternalError", "InternalFailure", "ServiceUnavailable":
+		return entry.Fault == smithy.FaultServer
+	}
+	return s.client.Options().Retryer.IsErrorRetryable(entry)
 }
 
 // IsRetryable implements driver.Subscription.IsRetryable.

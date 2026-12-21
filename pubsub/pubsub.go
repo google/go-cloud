@@ -162,8 +162,8 @@ type Message struct {
 // for more info.
 //
 // Ack returns immediately, but the actual ack is sent in the background, and
-// is not guaranteed to succeed. If background acks persistently fail, the error
-// will be returned from a subsequent Receive.
+// is not guaranteed to succeed. A transient failure may cause redelivery.
+// A permanent failure will be returned from a subsequent Receive.
 func (m *Message) Ack() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -841,6 +841,15 @@ func newSubscription(ds driver.Subscription, recvBatchOpts, ackBatcherOpts *batc
 }
 
 func newAckBatcher(ctx context.Context, s *Subscription, ds driver.Subscription, opts *batcher.Options) *batcher.Batcher {
+	// Drivers that rely on redelivery after SDK retries can opt out of
+	// further retries without putting the subscription in an error state.
+	classifier, _ := ds.(interface{ IsTransientAckError(error) bool })
+	ackError := func(err error) error {
+		if err != nil && classifier != nil && classifier.IsTransientAckError(err) {
+			return nil
+		}
+		return err
+	}
 	handler := func(items any) error {
 		var acks, nacks []driver.AckID
 		for _, a := range items.([]*driver.AckInfo) {
@@ -853,19 +862,21 @@ func newAckBatcher(ctx context.Context, s *Subscription, ds driver.Subscription,
 		g, ctx := errgroup.WithContext(ctx)
 		if len(acks) > 0 {
 			g.Go(func() error {
-				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() (err error) {
+				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() error {
 					spanCtx, span := s.tracer.Start(ctx, "driver.Subscription.SendAcks")
-					defer func() { s.tracer.End(spanCtx, span, err) }()
-					return ds.SendAcks(spanCtx, acks)
+					err := ds.SendAcks(spanCtx, acks)
+					s.tracer.End(spanCtx, span, err)
+					return ackError(err)
 				})
 			})
 		}
 		if len(nacks) > 0 {
 			g.Go(func() error {
-				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() (err error) {
+				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() error {
 					spanCtx, span := s.tracer.Start(ctx, "driver.Subscription.SendNacks")
-					defer func() { s.tracer.End(spanCtx, span, err) }()
-					return ds.SendNacks(spanCtx, nacks)
+					err := ds.SendNacks(spanCtx, nacks)
+					s.tracer.End(spanCtx, span, err)
+					return ackError(err)
 				})
 			})
 		}
