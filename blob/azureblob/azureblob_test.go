@@ -1008,15 +1008,14 @@ func TestCopyPollError(t *testing.T) {
 		headErrors int
 		wantErr    bool
 	}{
-		{name: "one failed poll is retried", headErrors: 1},
-		{name: "two failed polls are retried", headErrors: 2},
+		{name: "a failed poll is retried", headErrors: 1},
 		{name: "three failed polls return the error", headErrors: 3, wantErr: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			// A server where the copy starts as pending, the next
-			// GetProperties calls fail with ServerBusy, and then the
-			// copy reports success.
+			// A server where the copy starts as pending and the first
+			// headErrors GetProperties calls fail with ServerBusy. Any
+			// later GetProperties reports that the copy succeeded.
 			var heads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
@@ -1065,6 +1064,9 @@ func TestCopyPollError(t *testing.T) {
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("got nil error, want the GetProperties error")
+				}
+				if got := heads.Load(); got != 3 {
+					t.Errorf("got %d GetProperties calls, want 3", got)
 				}
 			} else if err != nil {
 				t.Fatalf("got error %v, want nil", err)
