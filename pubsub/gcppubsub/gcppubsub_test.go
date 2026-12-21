@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	raw "cloud.google.com/go/pubsub/apiv1"
@@ -29,6 +30,7 @@ import (
 	"gocloud.dev/gcp"
 	"gocloud.dev/internal/testing/setup"
 	"gocloud.dev/pubsub"
+	"gocloud.dev/pubsub/batcher"
 	"gocloud.dev/pubsub/driver"
 	"gocloud.dev/pubsub/drivertest"
 	"google.golang.org/grpc"
@@ -406,6 +408,84 @@ func TestReceiveRetriesTransientPullErrors(t *testing.T) {
 			if got := string(m.Body); got != "recovered" || pulls.Load() != 2 {
 				t.Errorf("got %q after %d pulls, want recovered after two pulls", got, pulls.Load())
 			}
+		})
+	}
+}
+
+func TestAckErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		ack       func(*pubsub.Message)
+		err       error
+		permanent bool
+	}{
+		{"Ack/throttled", (*pubsub.Message).Ack, status.Error(codes.ResourceExhausted, "throttled"), false},
+		{"Nack/unavailable", (*pubsub.Message).Nack, status.Error(codes.Unavailable, "unavailable"), false},
+		{"Ack/deadline", (*pubsub.Message).Ack, status.Error(codes.DeadlineExceeded, "timeout"), false},
+		{"Nack/SDK timeout", (*pubsub.Message).Nack, context.DeadlineExceeded, false},
+		{"Ack/canceled", (*pubsub.Message).Ack, context.Canceled, true},
+		{"Nack/denied", (*pubsub.Message).Nack, status.Error(codes.PermissionDenied, "denied"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var attempts atomic.Int32
+				intercept := func(_ context.Context, _ string, req, resp any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
+					if _, ok := req.(*pubsubpb.PullRequest); ok {
+						resp.(*pubsubpb.PullResponse).ReceivedMessages = []*pubsubpb.ReceivedMessage{{
+							AckId: "ack", Message: &pubsubpb.PubsubMessage{},
+						}}
+						return nil
+					}
+					if attempts.Add(1) == 1 {
+						return tc.err
+					}
+					return nil
+				}
+				conn, err := grpc.NewClient("passthrough:///test",
+					grpc.WithTransportCredentials(insecure.NewCredentials()),
+					grpc.WithUnaryInterceptor(intercept))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = conn.Close() }()
+				client, err := SubscriberClient(t.Context(), conn)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = client.Close() }()
+				// Exercise the error returned after the SDK's own retries.
+				client.CallOptions.Acknowledge = nil
+				client.CallOptions.ModifyAckDeadline = nil
+				// Avoid extra nacks for prefetched messages during Shutdown.
+				sub := OpenSubscription(client, projectID, "sub", &SubscriptionOptions{
+					ReceiveBatcherOptions: batcher.Options{MaxBatchSize: 1, MaxHandlers: 1},
+				})
+				wantAttempts := int32(1)
+				defer func() {
+					shutdownSubscription(t.Context(), t, sub)
+					if got := attempts.Load(); got != wantAttempts {
+						t.Errorf("got %d ack/nack attempts, want %d", got, wantAttempts)
+					}
+				}()
+
+				m, err := sub.Receive(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.ack(m)
+				synctest.Wait()
+				next, err := sub.Receive(t.Context())
+				if tc.permanent {
+					if !errors.Is(err, tc.err) {
+						t.Fatalf("Receive returned %v, want %v", err, tc.err)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				} else {
+					wantAttempts++
+					next.Ack()
+				}
+			})
 		})
 	}
 }
