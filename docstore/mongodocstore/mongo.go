@@ -62,6 +62,7 @@ package mongodocstore // import "gocloud.dev/docstore/mongodocstore"
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -184,13 +185,56 @@ func newCollection(mcoll *mongo.Collection, idField string, idFunc func(docstore
 func (c *collection) Key(doc driver.Document) (interface{}, error) {
 	if c.idField != "" {
 		id, _ := doc.GetField(c.idField)
-		return id, nil // missing field is not an error
+		return comparableKey(id) // missing field is not an error
 	}
 	id := c.idFunc(doc.Origin)
 	if id == nil || driver.IsEmptyValue(reflect.ValueOf(id)) {
 		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "missing document key")
 	}
-	return id, nil
+	return comparableKey(id)
+}
+
+// bytesKey is a binary ID. The key returned by Key must be comparable, and a
+// []byte is not. It is a separate type so that it never equals a string ID.
+type bytesKey string
+
+func (k bytesKey) String() string { return fmt.Sprint([]byte(k)) }
+
+func comparableKey(id interface{}) (interface{}, error) {
+	if id == nil || driver.IsEmptyValue(reflect.ValueOf(id)) {
+		return nil, nil
+	}
+	if reflect.ValueOf(id).Comparable() {
+		return id, nil
+	}
+	enc, err := encodeValue(id)
+	if err != nil {
+		return nil, err
+	}
+	k := idMapKey(enc)
+	if !reflect.ValueOf(k).Comparable() {
+		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "document ID %v has type %T, which cannot be used as a key", id, id)
+	}
+	return k, nil
+}
+
+// encodeKey encodes a key returned by Key, turning a bytesKey back into binary.
+func encodeKey(k interface{}) (interface{}, error) {
+	if b, ok := k.(bytesKey); ok {
+		return []byte(b), nil
+	}
+	return encodeValue(k)
+}
+
+// idMapKey returns a comparable form of an encoded or decoded ID.
+func idMapKey(id interface{}) interface{} {
+	switch v := id.(type) {
+	case []byte:
+		return bytesKey(v)
+	case primitive.Binary:
+		return bytesKey(v.Data)
+	}
+	return id
 }
 
 func (c *collection) RevisionField() string {
@@ -252,12 +296,12 @@ func (c *collection) bulkFind(ctx context.Context, gets []*driver.Action, errs [
 	ids := bson.A{}
 	idToAction := map[interface{}]*driver.Action{}
 	for _, a := range gets {
-		id, err := encodeValue(a.Key)
+		id, err := encodeKey(a.Key)
 		if err != nil {
 			errs[a.Index] = err
 		} else {
 			ids = append(ids, id)
-			idToAction[id] = a
+			idToAction[idMapKey(id)] = a
 		}
 	}
 	if dopts.BeforeDo != nil {
@@ -279,7 +323,7 @@ func (c *collection) bulkFind(ctx context.Context, gets []*driver.Action, errs [
 		if err := cursor.Decode(&m); err != nil {
 			continue
 		}
-		a := idToAction[m[mongoIDField]]
+		a := idToAction[idMapKey(m[mongoIDField])]
 		errs[a.Index] = decodeDoc(m, a.Doc, c.idField, c.opts.LowercaseFields)
 		found[a] = true
 	}
@@ -324,7 +368,7 @@ func (c *collection) prepareCreate(a *driver.Action) (mdoc, createdID interface{
 		id = primitive.NewObjectID()
 		createdID = id
 	} else {
-		id, err = encodeValue(id)
+		id, err = encodeKey(id)
 		if err != nil {
 			return nil, nil, "", err
 		}
@@ -337,7 +381,7 @@ func (c *collection) prepareCreate(a *driver.Action) (mdoc, createdID interface{
 }
 
 func (c *collection) prepareReplace(a *driver.Action) (filter bson.D, mdoc map[string]interface{}, rev string, err error) {
-	id, err := encodeValue(a.Key)
+	id, err := encodeKey(a.Key)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -374,7 +418,7 @@ func (c *collection) encodeDoc(doc driver.Document, id interface{}) (map[string]
 }
 
 func (c *collection) prepareUpdate(a *driver.Action) (filter bson.D, updateDoc map[string]bson.D, rev string, err error) {
-	id, err := encodeValue(a.Key)
+	id, err := encodeKey(a.Key)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -728,7 +772,7 @@ func (c *collection) newCreateModel(a *driver.Action) (*mongo.InsertOneModel, in
 }
 
 func (c *collection) newDeleteModel(a *driver.Action) (*mongo.DeleteOneModel, error) {
-	id, err := encodeValue(a.Key)
+	id, err := encodeKey(a.Key)
 	if err != nil {
 		return nil, err
 	}
