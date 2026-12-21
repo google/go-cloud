@@ -1006,16 +1006,22 @@ func TestCopyPollError(t *testing.T) {
 	tests := []struct {
 		name       string
 		headErrors int
-		wantErr    bool
+		// headStatus and headCode describe each failed GetProperties.
+		headStatus int
+		headCode   string
+		// sdkRetries keeps the SDK's default retry policy.
+		sdkRetries bool
+		wantCode   gcerrors.ErrorCode
 	}{
-		{name: "a failed poll is retried", headErrors: 1},
-		{name: "three failed polls return the error", headErrors: 3, wantErr: true},
+		{name: "a failed poll is retried", headErrors: 1, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy"},
+		{name: "three failed polls return the error", headErrors: 3, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantCode: gcerrors.Unknown},
+		{name: "destination deleted during the copy", headErrors: 3, headStatus: http.StatusNotFound, headCode: "BlobNotFound", sdkRetries: true, wantCode: gcerrors.NotFound},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			// A server where the copy starts as pending and the first
-			// headErrors GetProperties calls fail with ServerBusy. Any
-			// later GetProperties reports that the copy succeeded.
+			// headErrors GetProperties calls fail. Any later
+			// GetProperties reports that the copy succeeded.
 			var heads atomic.Int32
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method {
@@ -1025,8 +1031,8 @@ func TestCopyPollError(t *testing.T) {
 					w.WriteHeader(http.StatusAccepted)
 				case http.MethodHead:
 					if int(heads.Add(1)) <= tc.headErrors {
-						w.Header().Set("x-ms-error-code", "ServerBusy")
-						w.WriteHeader(http.StatusServiceUnavailable)
+						w.Header().Set("x-ms-error-code", tc.headCode)
+						w.WriteHeader(tc.headStatus)
 						return
 					}
 					w.Header().Set("x-ms-copy-status", "success")
@@ -1041,15 +1047,16 @@ func TestCopyPollError(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			clientOpts := azcore.ClientOptions{
+				Transport: &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, target: target}},
+			}
+			if !tc.sdkRetries {
+				// Let each failed GetProperties reach Copy.
+				clientOpts.Retry = policy.RetryOptions{MaxRetries: -1}
+			}
 			client, err := container.NewClientWithNoCredential(
 				"https://myaccount.blob.core.windows.net/mycontainer",
-				&container.ClientOptions{
-					ClientOptions: azcore.ClientOptions{
-						Transport: &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, target: target}},
-						// Let each failed GetProperties reach Copy.
-						Retry: policy.RetryOptions{MaxRetries: -1},
-					},
-				})
+				&container.ClientOptions{ClientOptions: clientOpts})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1061,9 +1068,12 @@ func TestCopyPollError(t *testing.T) {
 			defer closeWithErrorCheck(t, b)
 
 			err = b.Copy(ctx, "dst", "src", nil)
-			if tc.wantErr {
+			if tc.wantCode != gcerrors.OK {
 				if err == nil {
 					t.Fatal("got nil error, want the GetProperties error")
+				}
+				if got := gcerrors.Code(err); got != tc.wantCode {
+					t.Errorf("got error code %v, want %v", got, tc.wantCode)
 				}
 				if got := heads.Load(); got != 3 {
 					t.Errorf("got %d GetProperties calls, want 3", got)
