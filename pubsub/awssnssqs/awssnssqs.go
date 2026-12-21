@@ -196,13 +196,13 @@ const SQSScheme = "awssqs"
 //
 // In addition, the following query parameters are supported:
 //
-//   - raw (for "awssqs" Subscriptions only): sets SubscriberOptions.Raw. The
+//   - raw (for "awssqs" Subscriptions only): sets SubscriptionOptions.Raw. The
 //     value must be parseable by `strconv.ParseBool`.
 //   - snstopicarn (for "awssqs" Subscriptions only): sets
-//     SubscriberOptions.SNSTopicARN.
-//   - nacklazy (for "awssqs" Subscriptions only): sets SubscriberOptions.NackLazy. The
+//     SubscriptionOptions.SNSTopicARN.
+//   - nacklazy (for "awssqs" Subscriptions only): sets SubscriptionOptions.NackLazy. The
 //     value must be parseable by `strconv.ParseBool`.
-//   - waittime: sets SubscriberOptions.WaitTime, in time.ParseDuration formats.
+//   - waittime: sets SubscriptionOptions.WaitTime, in time.ParseDuration formats.
 type URLOpener struct {
 	// TopicOptions specifies the options to pass to OpenTopic.
 	TopicOptions TopicOptions
@@ -814,7 +814,8 @@ type SubscriptionOptions struct {
 	// NackLazy determines what Nack does.
 	//
 	// By default, Nack uses ChangeMessageVisibility to set the VisibilityTimeout
-	// for the nacked message to 0, so that it will be redelivered immediately.
+	// for the nacked message to 1 second, so that it will be redelivered after
+	// about a second.
 	// Set NackLazy to true to bypass this behavior; Nack will do nothing,
 	// and the message will be redelivered after the existing VisibilityTimeout
 	// expires (defaults to 30s, but can be configured per queue).
