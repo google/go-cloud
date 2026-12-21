@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"gocloud.dev/pubsub"
 	"gocloud.dev/pubsub/driver"
 )
@@ -225,5 +226,73 @@ func TestShutdownRemovesSubscription(t *testing.T) {
 	m.Ack()
 	if got := string(m.Body); got != "a" {
 		t.Errorf("got %q, want %q", got, "a")
+	}
+}
+
+func TestMessagesDontShareMemory(t *testing.T) {
+	// Real services keep their own copy of a message, so neither the sender
+	// reusing its buffers after Send nor a receiver changing a received
+	// message may change what is delivered later.
+	ctx := context.Background()
+	pt := NewTopic()
+	defer func() {
+		if err := pt.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
+	sub1 := NewSubscription(pt, time.Minute)
+	defer func() {
+		if err := sub1.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
+	sub2 := NewSubscription(pt, time.Minute)
+	defer func() {
+		if err := sub2.Shutdown(ctx); err != nil {
+			t.Errorf("failed to Shutdown: %v", err)
+		}
+	}()
+
+	body := []byte("a")
+	md := map[string]string{"k": "v"}
+	if err := pt.Send(ctx, &pubsub.Message{Body: body, Metadata: md}); err != nil {
+		t.Fatal(err)
+	}
+	body[0] = 'x'
+	md["k"] = "x"
+
+	receive := func(sub *pubsub.Subscription) *pubsub.Message {
+		t.Helper()
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := string(m.Body); got != "a" {
+			t.Errorf("got body %q, want %q", got, "a")
+		}
+		if got := m.Metadata["k"]; got != "v" {
+			t.Errorf("got metadata %q, want %q", got, "v")
+		}
+		return m
+	}
+	m := receive(sub1)
+	m.Body[0] = 'y'
+	m.Metadata["k"] = "y"
+	m.Nack()
+	// The redelivered message and the other subscription's copy are unchanged.
+	receive(sub1).Ack()
+	receive(sub2).Ack()
+}
+
+func TestCopyMessage(t *testing.T) {
+	// The copy keeps nil and empty Body and Metadata as they were.
+	for _, m := range []*driver.Message{
+		{AckID: 1, LoggableID: "msg #1"},
+		{Body: []byte{}, Metadata: map[string]string{}, AckID: 2, LoggableID: "msg #2"},
+		{Body: []byte("a"), Metadata: map[string]string{"k": "v"}, AckID: 3, LoggableID: "msg #3"},
+	} {
+		if diff := cmp.Diff(m, copyMessage(m)); diff != "" {
+			t.Errorf("%s: copyMessage mismatch (-want +got):\n%s", m.LoggableID, diff)
+		}
 	}
 }

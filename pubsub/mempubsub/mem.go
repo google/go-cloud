@@ -40,10 +40,12 @@
 package mempubsub // import "gocloud.dev/pubsub/mempubsub"
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/url"
 	"path"
 	"slices"
@@ -282,13 +284,27 @@ type message struct {
 	expiration time.Time
 }
 
+// copyMessage returns a copy of m that doesn't share its Body or Metadata.
+// Messages are copied when they are stored and again each time they are
+// delivered, so that a sender reusing its buffers after Send, or a receiver
+// changing a received message, can't change what is delivered later.
+func copyMessage(m *driver.Message) *driver.Message {
+	return &driver.Message{
+		Body:       bytes.Clone(m.Body),
+		Metadata:   maps.Clone(m.Metadata),
+		AckID:      m.AckID,
+		LoggableID: m.LoggableID,
+		AsFunc:     m.AsFunc,
+	}
+}
+
 func (s *subscription) add(ms []*driver.Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, m := range ms {
 		// The new message will expire at the zero time, which means it will be
 		// immediately eligible for delivery.
-		s.msgs[m.AckID] = &message{msg: m}
+		s.msgs[m.AckID] = &message{msg: copyMessage(m)}
 	}
 }
 
@@ -301,7 +317,7 @@ func (s *subscription) receiveNoWait(now time.Time, max int) []*driver.Message {
 	defer s.mu.Unlock()
 	for _, m := range s.msgs {
 		if now.After(m.expiration) {
-			msgs = append(msgs, m.msg)
+			msgs = append(msgs, copyMessage(m.msg))
 			m.expiration = now.Add(s.ackDeadline)
 			if len(msgs) == max {
 				return msgs
