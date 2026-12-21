@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
 	azblobblob "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
@@ -998,5 +999,97 @@ func TestConfigureHTTPTransportNotHTTPTransport(t *testing.T) {
 	_, _ = b.Exists(ctx, "key")
 	if requests.Load() == 0 {
 		t.Error("server got no requests, want the Azure SDK's default transport to reach it")
+	}
+}
+
+func TestCopyPollError(t *testing.T) {
+	tests := []struct {
+		name       string
+		headErrors int
+		// headStatus and headCode describe each failed GetProperties.
+		headStatus int
+		headCode   string
+		// defaultRetry keeps the SDK's default retry policy, which doesn't retry 404.
+		defaultRetry bool
+		wantErr      bool
+		// wantCode, if set, is the gcerrors code Copy should return.
+		wantCode gcerrors.ErrorCode
+		// wantHeads, if set, is the number of GetProperties calls.
+		wantHeads int32
+	}{
+		{name: "a failed poll is retried", headErrors: 1, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantHeads: 2},
+		{name: "three failed polls return the error", headErrors: 3, headStatus: http.StatusServiceUnavailable, headCode: "ServerBusy", wantErr: true, wantHeads: 3},
+		{name: "destination deleted during the copy", headErrors: 3, headStatus: http.StatusNotFound, headCode: "BlobNotFound", defaultRetry: true, wantErr: true, wantCode: gcerrors.NotFound},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// A server where the copy starts as pending and the first
+			// headErrors GetProperties calls fail. Any later
+			// GetProperties reports that the copy succeeded.
+			var heads atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case http.MethodPut:
+					w.Header().Set("x-ms-copy-id", "copy-id")
+					w.Header().Set("x-ms-copy-status", "pending")
+					w.WriteHeader(http.StatusAccepted)
+				case http.MethodHead:
+					if int(heads.Add(1)) <= tc.headErrors {
+						w.Header().Set("x-ms-error-code", tc.headCode)
+						w.WriteHeader(tc.headStatus)
+						return
+					}
+					w.Header().Set("x-ms-copy-status", "success")
+					w.WriteHeader(http.StatusOK)
+				default:
+					w.WriteHeader(http.StatusMethodNotAllowed)
+				}
+			}))
+			defer srv.Close()
+
+			target, err := url.Parse(srv.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clientOpts := azcore.ClientOptions{
+				Transport: &http.Client{Transport: &rewriteTransport{base: http.DefaultTransport, target: target}},
+			}
+			if !tc.defaultRetry {
+				// Let each failed GetProperties reach Copy.
+				clientOpts.Retry = policy.RetryOptions{MaxRetries: -1}
+			}
+			client, err := container.NewClientWithNoCredential(
+				"https://myaccount.blob.core.windows.net/mycontainer",
+				&container.ClientOptions{ClientOptions: clientOpts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := context.Background()
+			b, err := OpenBucket(ctx, client, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWithErrorCheck(t, b)
+
+			err = b.Copy(ctx, "dst", "src", nil)
+			if tc.wantErr {
+				var rErr *azcore.ResponseError
+				if !b.ErrorAs(err, &rErr) || rErr.StatusCode != tc.headStatus {
+					t.Fatalf("got error %v, want the GetProperties error with status %d", err, tc.headStatus)
+				}
+				if tc.wantCode != gcerrors.OK {
+					if got := gcerrors.Code(err); got != tc.wantCode {
+						t.Errorf("got error code %v, want %v", got, tc.wantCode)
+					}
+				}
+			} else if err != nil {
+				t.Fatalf("got error %v, want nil", err)
+			}
+			if tc.wantHeads != 0 {
+				if got := heads.Load(); got != tc.wantHeads {
+					t.Errorf("got %d GetProperties calls, want %d", got, tc.wantHeads)
+				}
+			}
+		})
 	}
 }
