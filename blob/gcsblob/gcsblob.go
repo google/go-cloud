@@ -677,7 +677,8 @@ func (b *bucket) ErrorCode(err error) gcerrors.ErrorCode {
 	if errors.Is(err, storage.ErrObjectNotExist) || errors.Is(err, storage.ErrBucketNotExist) {
 		return gcerrors.NotFound
 	}
-	if gerr, ok := err.(*googleapi.Error); ok {
+	var gerr *googleapi.Error
+	if errors.As(err, &gerr) {
 		switch gerr.Code {
 		case http.StatusForbidden:
 			// 'Permission 'storage.objects.list' denied on resource (or it may not exist)'
@@ -783,12 +784,10 @@ func (b *bucket) As(i any) bool {
 
 // As implements driver.ErrorAs.
 func (b *bucket) ErrorAs(err error, i any) bool {
-	switch v := err.(type) {
-	case *googleapi.Error:
-		if p, ok := i.(**googleapi.Error); ok {
-			*p = v
-			return true
-		}
+	var gerr *googleapi.Error
+	if p, ok := i.(**googleapi.Error); ok && errors.As(err, &gerr) {
+		*p = gerr
+		return true
 	}
 	return false
 }
