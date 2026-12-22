@@ -1353,7 +1353,7 @@ func TestDownloadAtErrorCode(t *testing.T) {
 			}
 			client.SetRetry(storage.WithPolicy(storage.RetryNever))
 			b := blob.NewBucket(&bucket{name: "bucket", client: client, opts: &Options{}})
-			defer b.Close()
+			defer func() { _ = b.Close() }()
 
 			err = b.Download(ctx, "key", &writerAt{}, &blob.ReaderOptions{AllowParallelDownload: true})
 			if got := gcerrors.Code(err); got != tc.want {
