@@ -19,7 +19,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"path/filepath"
+	pathpkg "path"
+	"strings"
 	"time"
 
 	"gocloud.dev/gcerrors"
@@ -129,6 +130,7 @@ func (d *iofsDir) openOnce() error {
 	// Fetch all the directory entries.
 	// Conceivably we could only fetch a few here, and fetch the rest lazily
 	// on demand, but that would add significant complexity.
+	exists := false
 	iter := d.b.List(&listOpts)
 	for {
 		item, err := iter.Next(ctx)
@@ -138,7 +140,17 @@ func (d *iofsDir) openOnce() error {
 		if err != nil {
 			return err
 		}
-		name := filepath.Base(item.Key)
+		exists = true
+		name := strings.TrimPrefix(item.Key, prefix)
+		if item.IsDir {
+			name = strings.TrimSuffix(name, "/")
+		}
+		// Skip keys that are not valid io/fs paths, like "/a.txt" or
+		// "dir//a.txt", because they can't be opened. This includes the blob
+		// "dir/", which some tools create as a placeholder for the directory.
+		if name == "." || !fs.ValidPath(name) {
+			continue
+		}
 		if item.IsDir {
 			d.entries = append(d.entries, newDir(d.b, item.Key, name))
 		} else {
@@ -146,8 +158,8 @@ func (d *iofsDir) openOnce() error {
 		}
 	}
 	// There is no such thing as an empty directory in Bucket, so if
-	// we didn't find anything, it doesn't exist.
-	if len(d.entries) == 0 {
+	// we didn't find any keys, it doesn't exist.
+	if !exists {
 		return fs.ErrNotExist
 	}
 	return nil
@@ -166,6 +178,9 @@ func (b *Bucket) SetIOFSCallback(fn func() (context.Context, *ReaderOptions)) {
 }
 
 // Open implements fs.FS.Open (https://pkg.go.dev/io/fs#FS).
+//
+// Blobs with a key that is not a valid path (see fs.ValidPath) can't be opened,
+// and are left out of directories.
 func (b *Bucket) Open(path string) (fs.File, error) {
 	if !fs.ValidPath(path) {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrInvalid}
@@ -182,7 +197,7 @@ func (b *Bucket) Open(path string) (fs.File, error) {
 	} else {
 		exists, _ := b.Exists(ctx, path)
 		isDir = !exists
-		key, name = path, filepath.Base(path)
+		key, name = path, pathpkg.Base(path)
 	}
 
 	// If it's a directory, list the directory contents. We can't do this lazily
@@ -212,7 +227,7 @@ func (b *Bucket) Open(path string) (fs.File, error) {
 		}
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err}
 	}
-	return &iofsOpenFile{r, filepath.Base(path)}, nil
+	return &iofsOpenFile{r, pathpkg.Base(path)}, nil
 }
 
 // Sub implements fs.SubFS.Sub.
