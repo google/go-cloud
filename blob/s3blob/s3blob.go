@@ -819,8 +819,8 @@ func escapeKey(key string) string {
 		// S3 doesn't handle these characters (determined via experimentation).
 		case c < 32:
 			return true
-		// For "../", escape the trailing slash.
-		case i > 1 && c == '/' && r[i-1] == '.' && r[i-2] == '.':
+		// For a ".." path component, escape the trailing slash.
+		case i > 1 && c == '/' && r[i-1] == '.' && r[i-2] == '.' && (i == 2 || r[i-3] == '/'):
 			return true
 		}
 		return false

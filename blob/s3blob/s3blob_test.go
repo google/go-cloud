@@ -107,6 +107,27 @@ func (h *harness) Close() {
 	h.closer()
 }
 
+func TestEscapeKey(t *testing.T) {
+	tests := []struct {
+		key, want string
+	}{
+		{"categories/but-god.../index.html", "categories/but-god.../index.html"},
+		{"folder../file.txt", "folder../file.txt"},
+		{"some/path.../nested/file.json", "some/path.../nested/file.json"},
+		{"../file.txt", "..__0x2f__file.txt"},
+		{"a/../b", "a/..__0x2f__b"},
+		{"a/../../b", "a/..__0x2f__..__0x2f__b"},
+	}
+	for _, tc := range tests {
+		if got := escapeKey(tc.key); got != tc.want {
+			t.Errorf("escapeKey(%q) = %q, want %q", tc.key, got, tc.want)
+		}
+		if got := unescapeKey(escapeKey(tc.key)); got != tc.key {
+			t.Errorf("unescapeKey(escapeKey(%q)) = %q, want %q", tc.key, got, tc.key)
+		}
+	}
+}
+
 func TestConformance(t *testing.T) {
 	drivertest.RunConformanceTests(t, newHarness, []drivertest.AsTest{verifyContentLanguage{usingLegacyList: false}})
 }
