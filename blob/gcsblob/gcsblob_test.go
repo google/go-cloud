@@ -1351,11 +1351,12 @@ func TestDownloadAtErrorCode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			defer func() { _ = client.Close() }()
 			client.SetRetry(storage.WithPolicy(storage.RetryNever))
 			b := blob.NewBucket(&bucket{name: "bucket", client: client, opts: &Options{}})
 			defer func() { _ = b.Close() }()
 
-			err = b.Download(ctx, "key", &writerAt{}, &blob.ReaderOptions{AllowParallelDownload: true})
+			err = b.Download(ctx, "key", &discardWriterAt{}, &blob.ReaderOptions{AllowParallelDownload: true})
 			if got := gcerrors.Code(err); got != tc.want {
 				t.Errorf("got code %v, want %v (err: %v)", got, tc.want, err)
 			}
@@ -1369,7 +1370,7 @@ func TestDownloadAtErrorCode(t *testing.T) {
 	}
 }
 
-type writerAt struct{}
+type discardWriterAt struct{}
 
-func (writerAt) Write(p []byte) (int, error)            { return len(p), nil }
-func (writerAt) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }
+func (discardWriterAt) Write(p []byte) (int, error)            { return len(p), nil }
+func (discardWriterAt) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }
