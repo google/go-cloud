@@ -47,7 +47,7 @@
       "ID": "585fde5bc47a9e70",
       "Request": {
         "Method": "PUT",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__?x-id=PutObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../?x-id=PutObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -129,7 +129,7 @@
       "ID": "c049d176323bfbfb",
       "Request": {
         "Method": "GET",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__?x-id=GetObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../?x-id=GetObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -208,7 +208,7 @@
       "ID": "db75e938c8aceae9",
       "Request": {
         "Method": "HEAD",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -278,7 +278,7 @@
       "ID": "e50db0f15a8c2b80",
       "Request": {
         "Method": "GET",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__?X-Amz-Algorithm=AWS4-HMAC-SHA256\u0026X-Amz-Checksum-Mode=ENABLED\u0026X-Amz-Date=CLEARED\u0026X-Amz-Expires=3600\u0026X-Amz-SignedHeaders=host\u0026x-id=GetObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../?X-Amz-Algorithm=AWS4-HMAC-SHA256\u0026X-Amz-Checksum-Mode=ENABLED\u0026X-Amz-Date=CLEARED\u0026X-Amz-Expires=3600\u0026X-Amz-SignedHeaders=host\u0026x-id=GetObject",
         "Header": {
           "Accept-Encoding": [
             "gzip"
@@ -336,7 +336,7 @@
       "ID": "a723c9d4073173ad",
       "Request": {
         "Method": "PUT",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__-copy?x-id=CopyObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../-copy?x-id=CopyObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -357,7 +357,7 @@
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
           ],
           "X-Amz-Copy-Source": [
-            "go-cloud-testing-2%2Fweird-keys..__0x2f__foo%2F..__0x2f__bar%2F..__0x2f__..__0x2f__baz..__0x2f__"
+            "go-cloud-testing-2%2Fweird-keys..%2Ffoo%2F..__0x2f__bar%2F..__0x2f__..__0x2f__baz..%2F"
           ],
           "X-Amz-Date": [
             "CLEARED"
@@ -403,7 +403,7 @@
       "ID": "a6610877f96b06ed",
       "Request": {
         "Method": "GET",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__-copy?x-id=GetObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../-copy?x-id=GetObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -482,7 +482,7 @@
       "ID": "0a4987b5993ce644",
       "Request": {
         "Method": "HEAD",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__-copy",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../-copy",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -552,7 +552,7 @@
       "ID": "ce204054a32125a7",
       "Request": {
         "Method": "DELETE",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__-copy?x-id=DeleteObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../-copy?x-id=DeleteObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -604,7 +604,7 @@
       "ID": "96b6cc461af283b6",
       "Request": {
         "Method": "HEAD",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../",
         "Header": {
           "Accept-Encoding": [
             "identity"
@@ -674,7 +674,7 @@
       "ID": "93f4585abd0f5086",
       "Request": {
         "Method": "DELETE",
-        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys..__0x2f__foo/..__0x2f__bar/..__0x2f__..__0x2f__baz..__0x2f__?x-id=DeleteObject",
+        "URL": "https://go-cloud-testing-2.s3.us-west-1.amazonaws.com/weird-keys../foo/..__0x2f__bar/..__0x2f__..__0x2f__baz../?x-id=DeleteObject",
         "Header": {
           "Accept-Encoding": [
             "identity"
