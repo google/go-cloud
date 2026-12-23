@@ -440,9 +440,14 @@ func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driv
 		return nil, fmt.Errorf("fileblob: key %q escapes bucket root", opts.Prefix)
 	}
 
-	// Do a full recursive scan of the root directory, in key order.
+	// Files are stored under their escaped key, so the root must be escaped too.
+	// Escape the Prefix as the start of a longer key, because a trailing "/" is
+	// escaped but the same "/" inside of a key may not be.
+	escapedPrefix := escapeKey(opts.Prefix + "x")
+	root = filepath.Join(b.dir, escapedPrefix[:strings.LastIndex(escapedPrefix, string(os.PathSeparator))+1])
+
 	var result driver.ListPage
-	err := walkDirInKeyOrder(root, func(path string, info fs.DirEntry, err error) error {
+	visit := func(path string, info fs.DirEntry, err error) error {
 		if err != nil {
 			// Couldn't read this file/directory for some reason; just skip it.
 			return nil
@@ -548,7 +553,21 @@ func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driv
 		}
 		result.Objects = append(result.Objects, obj)
 		return nil
-	})
+	}
+
+	// If the Prefix ends with "/", there may be a key that is equal to it. Its
+	// trailing "/" is escaped, so it can be next to the root instead of below it.
+	// It sorts before all other keys with the Prefix.
+	if path := filepath.Join(b.dir, escapeKey(opts.Prefix)); strings.HasSuffix(opts.Prefix, "/") && filepath.Dir(path) != root {
+		if info, err := os.Lstat(path); err == nil && !info.IsDir() {
+			if err := visit(path, fs.FileInfoToDirEntry(info), nil); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// Do a full recursive scan of the root directory, in key order.
+	err := walkDirInKeyOrder(root, visit)
 	if err != nil && err != io.EOF {
 		return nil, err
 	}
@@ -596,7 +615,17 @@ func walkDirEntryInKeyOrder(path string, d fs.DirEntry, fn fs.WalkDirFunc) error
 		return unescapeKey(e.Name())
 	}
 	slices.SortFunc(entries, func(a, b fs.DirEntry) int {
-		return strings.Compare(entryKey(a), entryKey(b))
+		if c := strings.Compare(entryKey(a), entryKey(b)); c != 0 {
+			return c
+		}
+		// The file for key "a/" sorts before the keys in directory "a".
+		if a.IsDir() != b.IsDir() {
+			if a.IsDir() {
+				return 1
+			}
+			return -1
+		}
+		return 0
 	})
 	for _, e := range entries {
 		if err := walkDirEntryInKeyOrder(filepath.Join(path, e.Name()), e, fn); err != nil {

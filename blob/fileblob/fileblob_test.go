@@ -901,3 +901,62 @@ func TestListNoDelimiterKeyOrder(t *testing.T) {
 		})
 	}
 }
+
+// TestListPrefixOfEscapedKeys checks that List finds keys whose file name
+// differs from the key because of escaping, for every possible Prefix.
+func TestListPrefixOfEscapedKeys(t *testing.T) {
+	tests := []struct {
+		name string
+		keys []string
+	}{
+		{"double slash", []string{"https://example.com/a", "https://example.com/b/c", "https://example.org/a"}},
+		{"colon", []string{"2026-01-02T03:04:05/a", "2026-01-02T03:04:05/b/c", "2026-01-02T03:04:06/a"}},
+		{"control character", []string{"a\n/b", "a\n/c\t/d", "a/b"}},
+		{"dots", []string{"a../b", "a../c/d", "a..b/c"}},
+		{"trailing slash", []string{"dir/", "dir/a", "dir/sub/", "dir/sub/b", "dir-c", "dir//"}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+			b, err := OpenBucket(t.TempDir(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWithErrorCheck(t, b)
+			prefixes := map[string]bool{}
+			for _, key := range test.keys {
+				if err := b.WriteAll(ctx, key, []byte("hello"), nil); err != nil {
+					t.Fatal(err)
+				}
+				for i := range len(key) + 1 {
+					prefixes[key[:i]] = true
+				}
+			}
+			for prefix := range prefixes {
+				var want []string
+				for _, key := range test.keys {
+					if strings.HasPrefix(key, prefix) {
+						want = append(want, key)
+					}
+				}
+				slices.Sort(want)
+				for pageSize := 1; pageSize <= len(test.keys); pageSize++ {
+					var got []string
+					for token := blob.FirstPageToken; token != nil; {
+						objs, next, err := b.ListPage(ctx, token, pageSize, &blob.ListOptions{Prefix: prefix})
+						if err != nil {
+							t.Fatal(err)
+						}
+						for _, obj := range objs {
+							got = append(got, obj.Key)
+						}
+						token = next
+					}
+					if !slices.Equal(got, want) {
+						t.Errorf("Prefix %q, pageSize %d: got %q, want %q", prefix, pageSize, got, want)
+					}
+				}
+			}
+		})
+	}
+}
