@@ -17,6 +17,7 @@ package blob_test
 import (
 	"context"
 	"io/fs"
+	"slices"
 	"sort"
 	"testing"
 	"testing/fstest"
@@ -152,5 +153,50 @@ func TestWalkDir(t *testing.T) {
 	sort.Strings(want)
 	if diff := cmp.Diff(got, want); diff != "" {
 		t.Error(diff)
+	}
+}
+
+// TestInvalidPaths verifies that keys that aren't valid io/fs paths don't show
+// up in directories.
+func TestInvalidPaths(t *testing.T) {
+	b := initBucket(t, []string{
+		// Placeholders for directories, as created by some tools.
+		"dir/",
+		"empty/",
+		// Keys with an element that is empty, "." or "..".
+		"/a.txt",
+		"dir//a.txt",
+		"dir/./a.txt",
+		"dir/../a.txt",
+		// These are valid paths; ":" is not special, even on Windows.
+		"c:a.txt",
+		"dir/a.txt",
+	})
+	want := []string{".", "c:a.txt", "dir", "dir/a.txt", "empty"}
+
+	var got []string
+	fn := func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if slices.Contains(got, path) {
+			// Stop here; this could go on forever.
+			t.Fatalf("WalkDir visited %q twice", path)
+		}
+		got = append(got, path)
+		if !d.IsDir() {
+			_, err = fs.ReadFile(b, path)
+		}
+		return err
+	}
+	if err := fs.WalkDir(b, ".", fn); err != nil {
+		t.Errorf("WalkDir got an unexpected error: %v", err)
+	}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Error(diff)
+	}
+
+	if err := fstest.TestFS(b, want[1:]...); err != nil {
+		t.Error(err)
 	}
 }
