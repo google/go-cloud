@@ -35,7 +35,7 @@
 //
 // ServiceBus also supports a Receive-Delete mode, which essentially auto-acks a
 // message when it is delivered, resulting in at-most-once semantics. Set
-// SubscriberOptions.ReceiveAndDelete to true to tell azuresb.Subscription that
+// SubscriptionOptions.ReceiveAndDelete to true to tell azuresb.Subscription that
 // you've enabled Receive-Delete mode. When enabled, pubsub.Message.Ack is a
 // no-op, pubsub.Message.Nackable will return false, and pubsub.Message.Nack
 // will panic.

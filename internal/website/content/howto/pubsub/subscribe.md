@@ -141,7 +141,7 @@ query parameter to ensure your application connects to the correct region.
 
 If your messages are being sent to SQS directly, or if they are being delivered
 via an SNS topic with `RawMessageDelivery` enabled, set a `raw=true` query
-parameter in your URL, or set `SubscriberOptions.Raw` to `true` if you're using
+parameter in your URL, or set `SubscriptionOptions.Raw` to `true` if you're using
 the constructors. By default, the subscription will use heuristics to identify
 whether the message bodies are raw or [SNS JSON][].
 
