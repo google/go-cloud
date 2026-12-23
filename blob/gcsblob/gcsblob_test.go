@@ -1328,3 +1328,49 @@ func TestNoConfigureHTTPTransport(t *testing.T) {
 		t.Errorf("base transport = %v, want http.DefaultTransport", ot.Base)
 	}
 }
+
+// TestDownloadAtErrorCode checks that errors from parallel downloads map to the same codes as normal reads.
+func TestDownloadAtErrorCode(t *testing.T) {
+	tests := []struct {
+		status int
+		want   gcerrors.ErrorCode
+	}{
+		{http.StatusForbidden, gcerrors.NotFound},
+		{http.StatusPreconditionFailed, gcerrors.FailedPrecondition},
+		{http.StatusTooManyRequests, gcerrors.ResourceExhausted},
+	}
+	for _, tc := range tests {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+
+			ctx := context.Background()
+			client, err := storage.NewClient(ctx, option.WithHTTPClient(srv.Client()), option.WithEndpoint(srv.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = client.Close() }()
+			client.SetRetry(storage.WithPolicy(storage.RetryNever))
+			b := blob.NewBucket(&bucket{name: "bucket", client: client, opts: &Options{}})
+			defer func() { _ = b.Close() }()
+
+			err = b.Download(ctx, "key", &discardWriterAt{}, &blob.ReaderOptions{AllowParallelDownload: true})
+			if got := gcerrors.Code(err); got != tc.want {
+				t.Errorf("got code %v, want %v (err: %v)", got, tc.want, err)
+			}
+			var gerr *googleapi.Error
+			if !b.ErrorAs(err, &gerr) {
+				t.Errorf("ErrorAs failed for %v", err)
+			} else if gerr.Code != tc.status {
+				t.Errorf("got HTTP status %d, want %d", gerr.Code, tc.status)
+			}
+		})
+	}
+}
+
+type discardWriterAt struct{}
+
+func (discardWriterAt) Write(p []byte) (int, error)            { return len(p), nil }
+func (discardWriterAt) WriteAt(p []byte, _ int64) (int, error) { return len(p), nil }
