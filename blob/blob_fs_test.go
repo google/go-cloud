@@ -15,8 +15,13 @@
 package blob_test
 
 import (
+	"archive/tar"
+	"archive/zip"
+	"bytes"
 	"context"
+	"io"
 	"io/fs"
+	"os"
 	"slices"
 	"sort"
 	"testing"
@@ -154,6 +159,100 @@ func TestWalkDir(t *testing.T) {
 	if diff := cmp.Diff(got, want); diff != "" {
 		t.Error(diff)
 	}
+}
+
+// TestCopy verifies that the standard library can copy a blob.Bucket to a
+// directory and to archives, which it only does for regular files.
+func TestCopy(t *testing.T) {
+	b := initBucket(t, fsFiles)
+	defer func() {
+		if err := b.Close(); err != nil {
+			t.Errorf("failed to Close: %v", err)
+		}
+	}()
+
+	// checkFiles verifies that fsys has the same files as b.
+	checkFiles := func(t *testing.T, fsys fs.FS) {
+		t.Helper()
+
+		var got []string
+		err := fs.WalkDir(fsys, ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			got = append(got, path)
+			data, err := fs.ReadFile(fsys, path)
+			if string(data) != "data" {
+				t.Errorf("%s: got content %q, want %q", path, data, "data")
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
+		if diff := cmp.Diff(got, fsFiles); diff != "" {
+			t.Error(diff)
+		}
+	}
+
+	t.Run("Directory", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.CopyFS(dir, b); err != nil {
+			t.Fatal(err)
+		}
+		checkFiles(t, os.DirFS(dir))
+	})
+
+	t.Run("Zip", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := zip.NewWriter(&buf)
+		if err := w.AddFS(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		r, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkFiles(t, r)
+	})
+
+	t.Run("Tar", func(t *testing.T) {
+		var buf bytes.Buffer
+		w := tar.NewWriter(&buf)
+		if err := w.AddFS(b); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		r := tar.NewReader(&buf)
+		for {
+			h, err := r.Next()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The extracted files get these permissions, so they must be readable.
+			want := fs.FileMode(0o444)
+			if h.Typeflag == tar.TypeDir {
+				want = fs.ModeDir | 0o555
+			} else {
+				got = append(got, h.Name)
+			}
+			if mode := h.FileInfo().Mode(); mode != want {
+				t.Errorf("%s: got mode %v, want %v", h.Name, mode, want)
+			}
+		}
+		if diff := cmp.Diff(got, fsFiles); diff != "" {
+			t.Error(diff)
+		}
+	})
 }
 
 // TestInvalidPaths verifies that keys that aren't valid io/fs paths don't show

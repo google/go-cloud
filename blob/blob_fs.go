@@ -33,6 +33,13 @@ var (
 	_ = fs.SubFS(&Bucket{})
 )
 
+// A Bucket has no file permissions, so use the same modes as embed.FS, which is
+// also read-only.
+const (
+	iofsFileMode = fs.FileMode(0o444)
+	iofsDirMode  = fs.ModeDir | 0o555
+)
+
 // iofsFileInfo describes a single file in an io/fs.FS.
 // It implements fs.FileInfo and fs.DirEntry.
 type iofsFileInfo struct {
@@ -42,12 +49,12 @@ type iofsFileInfo struct {
 
 func (f *iofsFileInfo) Name() string               { return f.name }
 func (f *iofsFileInfo) Size() int64                { return f.lo.Size }
-func (f *iofsFileInfo) Mode() fs.FileMode          { return fs.ModeIrregular }
+func (f *iofsFileInfo) Mode() fs.FileMode          { return iofsFileMode }
 func (f *iofsFileInfo) ModTime() time.Time         { return f.lo.ModTime }
 func (f *iofsFileInfo) IsDir() bool                { return false }
 func (f *iofsFileInfo) Sys() any                   { return f.lo }
 func (f *iofsFileInfo) Info() (fs.FileInfo, error) { return f, nil }
-func (f *iofsFileInfo) Type() fs.FileMode          { return fs.ModeIrregular }
+func (f *iofsFileInfo) Type() fs.FileMode          { return iofsFileMode.Type() }
 
 // iofsOpenFile describes a single open file in an io/fs.FS.
 // It implements fs.FileInfo and fs.File.
@@ -57,7 +64,7 @@ type iofsOpenFile struct {
 }
 
 func (f *iofsOpenFile) Name() string               { return f.name }
-func (f *iofsOpenFile) Mode() fs.FileMode          { return fs.ModeIrregular }
+func (f *iofsOpenFile) Mode() fs.FileMode          { return iofsFileMode }
 func (f *iofsOpenFile) IsDir() bool                { return false }
 func (f *iofsOpenFile) Sys() any                   { return f.r }
 func (f *iofsOpenFile) Stat() (fs.FileInfo, error) { return f, nil }
@@ -80,8 +87,8 @@ func newDir(b *Bucket, key, name string) *iofsDir {
 
 func (d *iofsDir) Name() string               { return d.name }
 func (d *iofsDir) Size() int64                { return 0 }
-func (d *iofsDir) Mode() fs.FileMode          { return fs.ModeDir }
-func (d *iofsDir) Type() fs.FileMode          { return fs.ModeDir }
+func (d *iofsDir) Mode() fs.FileMode          { return iofsDirMode }
+func (d *iofsDir) Type() fs.FileMode          { return iofsDirMode.Type() }
 func (d *iofsDir) ModTime() time.Time         { return time.Time{} }
 func (d *iofsDir) IsDir() bool                { return true }
 func (d *iofsDir) Sys() any                   { return d }
