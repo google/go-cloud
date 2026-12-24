@@ -355,6 +355,7 @@ func TestReceiveRetriesTransientPullErrors(t *testing.T) {
 		wantRetry bool
 	}{
 		{"throttled", status.Error(codes.ResourceExhausted, "throttled"), true},
+		{"deadline", status.Error(codes.DeadlineExceeded, "timeout"), true},
 		{"SDK timeout", context.DeadlineExceeded, true},
 		{"permission denied", status.Error(codes.PermissionDenied, "denied"), false},
 	} {
@@ -424,6 +425,7 @@ func TestAckErrors(t *testing.T) {
 		{"Ack/deadline", (*pubsub.Message).Ack, status.Error(codes.DeadlineExceeded, "timeout"), false},
 		{"Nack/SDK timeout", (*pubsub.Message).Nack, context.DeadlineExceeded, false},
 		{"Ack/canceled", (*pubsub.Message).Ack, context.Canceled, true},
+		{"Ack/unknown", (*pubsub.Message).Ack, status.Error(codes.Unknown, "unknown"), true},
 		{"Nack/denied", (*pubsub.Message).Nack, status.Error(codes.PermissionDenied, "denied"), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

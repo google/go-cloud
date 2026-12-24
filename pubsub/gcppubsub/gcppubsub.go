@@ -622,16 +622,6 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 	})
 }
 
-// IsTransientAckError reports failures for which Pub/Sub can redeliver the
-// message after the ack deadline expires.
-func (s *subscription) IsTransientAckError(err error) bool {
-	switch status.Code(err) {
-	case codes.Unavailable, codes.ResourceExhausted, codes.DeadlineExceeded:
-		return true
-	}
-	return errors.Is(err, context.DeadlineExceeded)
-}
-
 // IsRetryable implements driver.Subscription.IsRetryable.
 func (s *subscription) IsRetryable(err error) bool {
 	// The client mostly handles retries, but does not

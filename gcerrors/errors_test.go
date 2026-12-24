@@ -69,6 +69,7 @@ func TestErrorIs(t *testing.T) {
 		{ResourceExhausted, ErrResourceExhausted},
 		{Canceled, ErrCanceled},
 		{DeadlineExceeded, ErrDeadlineExceeded},
+		{Unavailable, ErrUnavailable},
 	} {
 		err := gcerr.New(test.code, errors.New("fail"), 1, "msg")
 		if !errors.Is(err, test.wantIs) {

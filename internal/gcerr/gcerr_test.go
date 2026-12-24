@@ -22,7 +22,24 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
+
+func TestGRPCCode(t *testing.T) {
+	for _, tc := range []struct {
+		code codes.Code
+		want ErrorCode
+	}{
+		{codes.Unavailable, Unavailable},
+		{codes.Unknown, Unknown},
+	} {
+		if got := GRPCCode(status.Error(tc.code, "failed")); got != tc.want {
+			t.Errorf("GRPCCode(%v) = %v, want %v", tc.code, got, tc.want)
+		}
+	}
+}
 
 func TestNewf(t *testing.T) {
 	e := Newf(Internal, nil, "a %d b", 3)

@@ -66,6 +66,9 @@ const (
 
 	// DeadlinedExceeded means that the operation timed out.
 	DeadlineExceeded ErrorCode = gcerr.DeadlineExceeded
+
+	// Unavailable means that the service is temporarily unavailable.
+	Unavailable ErrorCode = gcerr.Unavailable
 )
 
 var (
@@ -103,6 +106,9 @@ var (
 
 	// ErrDeadlinedExceeded means that the operation timed out.
 	ErrDeadlineExceeded = gcerr.ErrDeadlineExceeded
+
+	// ErrUnavailable means that the service is temporarily unavailable.
+	ErrUnavailable = gcerr.ErrUnavailable
 )
 
 // Code returns the ErrorCode of err if it, or some error it wraps, is an *Error.

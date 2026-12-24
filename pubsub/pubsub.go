@@ -162,8 +162,9 @@ type Message struct {
 // for more info.
 //
 // Ack returns immediately, but the actual ack is sent in the background, and
-// is not guaranteed to succeed. A transient failure may cause redelivery.
-// A permanent failure will be returned from a subsequent Receive.
+// is not guaranteed to succeed. If the driver reports a timeout, resource
+// exhaustion, or service unavailability, the message may be redelivered.
+// Other failures after retries are returned by a subsequent Receive or Shutdown.
 func (m *Message) Ack() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -193,7 +194,7 @@ func (m *Message) Nackable() bool {
 // fore more info.
 //
 // Nack returns immediately, but the actual nack is sent in the background,
-// and is not guaranteed to succeed.
+// and is not guaranteed to succeed. Failures are handled as for [Message.Ack].
 //
 // Nack is a performance optimization for retrying transient failures. It
 // must not be used for message parse errors or other messages that the
@@ -841,14 +842,10 @@ func newSubscription(ds driver.Subscription, recvBatchOpts, ackBatcherOpts *batc
 }
 
 func newAckBatcher(ctx context.Context, s *Subscription, ds driver.Subscription, opts *batcher.Options) *batcher.Batcher {
-	// Drivers that rely on redelivery after SDK retries can opt out of
-	// further retries without putting the subscription in an error state.
-	classifier, _ := ds.(interface{ IsTransientAckError(error) bool })
-	ackError := func(err error) error {
-		if err != nil && classifier != nil && classifier.IsTransientAckError(err) {
-			return nil
-		}
-		return err
+	// A driver can retry a deadline on receive while relying on redelivery
+	// for the same code on ack or nack. Honor its other retry decisions.
+	retryAck := func(err error) bool {
+		return ds.IsRetryable(err) && ds.ErrorCode(err) != gcerrors.DeadlineExceeded
 	}
 	handler := func(items any) error {
 		var acks, nacks []driver.AckID
@@ -860,31 +857,33 @@ func newAckBatcher(ctx context.Context, s *Subscription, ds driver.Subscription,
 			}
 		}
 		g, ctx := errgroup.WithContext(ctx)
-		if len(acks) > 0 {
+		send := func(method string, ids []driver.AckID, f func(context.Context, []driver.AckID) error) {
 			g.Go(func() error {
-				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() error {
-					spanCtx, span := s.tracer.Start(ctx, "driver.Subscription.SendAcks")
-					err := ds.SendAcks(spanCtx, acks)
-					s.tracer.End(spanCtx, span, err)
-					return ackError(err)
+				err := retry.Call(ctx, gax.Backoff{}, retryAck, func() (err error) {
+					spanCtx, span := s.tracer.Start(ctx, method)
+					defer func() { s.tracer.End(spanCtx, span, err) }()
+					return f(spanCtx, ids)
 				})
+				// After retries, rely on redelivery for transient failures. Check
+				// each operation separately so a failed ack can't mask a permanent
+				// nack error in the same batch, or vice versa.
+				err = wrapError(ds, err)
+				switch gcerrors.Code(err) {
+				case gcerrors.ResourceExhausted, gcerrors.DeadlineExceeded, gcerrors.Unavailable:
+					return nil
+				}
+				return err
 			})
+		}
+		if len(acks) > 0 {
+			send("driver.Subscription.SendAcks", acks, ds.SendAcks)
 		}
 		if len(nacks) > 0 {
-			g.Go(func() error {
-				return retry.Call(ctx, gax.Backoff{}, ds.IsRetryable, func() error {
-					spanCtx, span := s.tracer.Start(ctx, "driver.Subscription.SendNacks")
-					err := ds.SendNacks(spanCtx, nacks)
-					s.tracer.End(spanCtx, span, err)
-					return ackError(err)
-				})
-			})
+			send("driver.Subscription.SendNacks", nacks, ds.SendNacks)
 		}
 		err := g.Wait()
-		// Remember a non-retryable error from SendAcks/Nacks. It will be returned on the
-		// next call to Receive.
+		// Remember a permanent error for the next Receive or Shutdown.
 		if err != nil {
-			err = wrapError(s.driver, err)
 			s.mu.Lock()
 			s.err = err
 			s.unreportedAckErr = err
