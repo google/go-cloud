@@ -583,6 +583,44 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 }
 
+func TestRevisionsAfterLoad(t *testing.T) {
+	// Revisions must not repeat after a collection is loaded from a file, or
+	// conflicting writes go undetected.
+	ctx := context.Background()
+	opts := &Options{Filename: filepath.Join(t.TempDir(), "revisions")}
+	coll, err := OpenCollection(drivertest.KeyField, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := coll.Put(ctx, docmap{drivertest.KeyField: "k", docstore.DefaultRevisionField: nil}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coll.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	coll, err = OpenCollection(drivertest.KeyField, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+	doc1 := docmap{drivertest.KeyField: "k"}
+	doc2 := docmap{drivertest.KeyField: "k"}
+	for _, doc := range []docmap{doc1, doc2} {
+		if err := coll.Get(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	doc1["a"] = 1
+	if err := coll.Put(ctx, doc1); err != nil {
+		t.Fatal(err)
+	}
+	doc2["a"] = 2
+	if err := coll.Put(ctx, doc2); gcerrors.Code(err) != gcerrors.FailedPrecondition {
+		t.Errorf("Put with an old revision: got %v, want FailedPrecondition", err)
+	}
+}
+
 func TestStoredDocsDoNotAliasUserValues(t *testing.T) {
 	// The collection keeps its own copy of each document: changing a value
 	// after Put, or changing a value returned by Get, must not change what
