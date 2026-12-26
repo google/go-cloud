@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package gcppubsub provides a pubsub implementation that uses GCP
-// PubSub. Use OpenTopic to construct a *pubsub.Topic, and/or OpenSubscription
+// Package gcppubsubv2 provides a pubsub implementation that uses GCP
+// Pub/Sub. Use OpenTopic to construct a *pubsub.Topic, and/or OpenSubscription
 // to construct a *pubsub.Subscription.
 //
 // # URLs
 //
 // For pubsub.OpenTopic and pubsub.OpenSubscription, gcppubsubv2 registers
 // for the scheme "gcppubsubv2".
-// The default URL opener will creating a connection using use default
+// The default URL opener will create a connection using default
 // credentials from the environment, as described in
 // https://cloud.google.com/docs/authentication/production.
 // To customize the URL opener, or for more details on the URL format,
@@ -35,7 +35,7 @@
 //
 // GCP Pub/Sub supports at-least-once semantics; applications must
 // call Message.Ack after processing a message, or it will be redelivered.
-// See https://godoc.org/gocloud.dev/pubsub#hdr-At_most_once_and_At_least_once_Delivery
+// See https://pkg.go.dev/gocloud.dev/pubsub#hdr-At_most_once_and_At_least_once_Delivery
 // for more background.
 //
 // # As

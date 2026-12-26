@@ -51,7 +51,6 @@ talk at Next 2018:
 
 [announcement blog post]: https://blog.golang.org/go-cloud
 [PkgGoDev]: https://pkg.go.dev/mod/gocloud.dev
-[travis]: https://travis-ci.com/google/go-cloud
 [video]: https://www.youtube.com/watch?v=_2ZwhvIkgek
 
 ## Installation

@@ -12,7 +12,7 @@ configured in the client. GCP requires a custom proxy with authentication
 credentials. The Go CDK makes opening these connections easier while still
 using the standard [`*sql.DB`][] type.
 
-[`*sql.DB`]: https://godoc.org/database/sql#DB
+[`*sql.DB`]: https://pkg.go.dev/database/sql#DB
 
 <!--more-->
 
@@ -20,7 +20,7 @@ using the standard [`*sql.DB`][] type.
 
 The Go CDK uses the same [URL opener pattern][] as seen in other Go CDK APIs. It
 differs from the standard library's `sql.Open` in that it automatically
-instruments the connection with [OpenCensus metrics][].
+instruments the connection with [OpenTelemetry][].
 
 The portable function for MySQL is [`mysql.Open`][]:
 
@@ -30,9 +30,9 @@ And the portable function for PostgreSQL is [`postgres.Open`][]:
 
 {{< goexample "gocloud.dev/postgres.ExampleOpen" >}}
 
-[`mysql.Open`]: https://godoc.org/gocloud.dev/mysql#Open
-[OpenCensus metrics]: https://opencensus.io/integrations/sql/go_sql/
-[`postgres.Open`]: https://godoc.org/gocloud.dev/postgres#Open
+[`mysql.Open`]: https://pkg.go.dev/gocloud.dev/mysql#Open
+[OpenTelemetry]: https://pkg.go.dev/gocloud.dev/mysql
+[`postgres.Open`]: https://pkg.go.dev/gocloud.dev/postgres#Open
 [URL opener pattern]: {{< ref "/concepts/urls.md" >}}
 
 ## GCP {#gcp}
