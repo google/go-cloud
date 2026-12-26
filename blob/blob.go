@@ -1867,25 +1867,36 @@ var errClosed = gcerr.Newf(gcerr.FailedPrecondition, nil, "blob: Bucket has been
 
 // PrefixedBucket returns a *Bucket based on b with all keys modified to have
 // prefix, which will usually end with a "/" to target a subdirectory in the
-// bucket.
+// bucket. It keeps the default options and the io/fs callback set on bucket.
 //
 // bucket will be closed and no longer usable after this function returns.
 func PrefixedBucket(bucket *Bucket, prefix string) *Bucket {
 	bucket.mu.Lock()
 	defer bucket.mu.Unlock()
 	bucket.closed = true
-	return NewBucket(driver.NewPrefixedBucket(bucket.b, prefix))
+	return bucket.withDriver(driver.NewPrefixedBucket(bucket.b, prefix))
 }
 
 // SingleKeyBucket returns a *Bucket based on b that always references singleKey;
 // The key parameter to bucket functions is ignored.
 // List methods will not work.
 // singleKey acts as srcKey for Copy.
+// It keeps the default options and the io/fs callback set on bucket.
 //
 // bucket will be closed and no longer usable after this function returns.
 func SingleKeyBucket(bucket *Bucket, singleKey string) *Bucket {
 	bucket.mu.Lock()
 	defer bucket.mu.Unlock()
 	bucket.closed = true
-	return NewBucket(driver.NewSingleKeyBucket(bucket.b, singleKey))
+	return bucket.withDriver(driver.NewSingleKeyBucket(bucket.b, singleKey))
+}
+
+// withDriver returns a new *Bucket that uses d and keeps the settings made on b.
+// Callers must hold b.mu (read or write).
+func (b *Bucket) withDriver(d driver.Bucket) *Bucket {
+	nb := NewBucket(d)
+	nb.ioFSCallback = b.ioFSCallback
+	nb.defaultReaderOptions = b.defaultReaderOptions
+	nb.defaultWriterOptions = b.defaultWriterOptions
+	return nb
 }
