@@ -28,6 +28,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	awssts "github.com/aws/aws-sdk-go-v2/service/sts"
 	gcaws "gocloud.dev/aws"
 )
@@ -417,6 +418,90 @@ func TestV2ConfigFromURLParamsAssumeRoleKeepsProfile(t *testing.T) {
 	creds, err := cfg.Credentials.Retrieve(ctx)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if creds.AccessKeyID != "AssumeRole" {
+		t.Errorf("got access key ID %q, want the assumed role's credentials", creds.AccessKeyID)
+	}
+}
+
+func TestV2ConfigFromURLParamsProxy(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv("AWS_ACCESS_KEY_ID", "base-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "base-secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+	req := httptest.NewRequest(http.MethodGet, "https://s3.us-east-1.amazonaws.com/", nil)
+
+	for _, proxy := range []string{
+		"http://proxy.example.com:8080",
+		"https://user:secret@proxy.example.com",
+		"socks5h://proxy.example.com:1080",
+	} {
+		t.Run(proxy, func(t *testing.T) {
+			cfg, err := gcaws.V2ConfigFromURLParams(ctx, url.Values{"proxy": {proxy}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, ok := cfg.HTTPClient.(*awshttp.BuildableClient)
+			if !ok {
+				t.Fatalf("got HTTPClient %T, want *awshttp.BuildableClient", cfg.HTTPClient)
+			}
+			got, err := c.GetTransport().Proxy(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got == nil || got.String() != proxy {
+				t.Errorf("got proxy %v, want %s", got, proxy)
+			}
+		})
+	}
+
+	for _, test := range []struct {
+		name  string
+		proxy string
+	}{
+		{"empty", ""},
+		{"no scheme", "proxy.example.com:8080"},
+		{"unsupported scheme", "ftp://user:secret@proxy.example.com"},
+		{"no host", "http://"},
+		{"not a URL", "http://user:secret@[::1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := gcaws.V2ConfigFromURLParams(ctx, url.Values{"proxy": {test.proxy}})
+			if err == nil {
+				t.Fatal("got nil error, want an error")
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Errorf("error %q includes the proxy password", err)
+			}
+		})
+	}
+}
+
+// The STS host does not resolve, so assuming the role only succeeds if the
+// request goes through the proxy, which is the fake STS server.
+func TestV2ConfigFromURLParamsAssumeRoleUsesProxy(t *testing.T) {
+	ctx := context.Background()
+	proxy := newFakeSTS(t)
+	t.Setenv("AWS_ACCESS_KEY_ID", "base-key")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "base-secret")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ENDPOINT_URL_STS", "http://sts.example.invalid")
+	t.Setenv("AWS_CONFIG_FILE", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", filepath.Join(t.TempDir(), "credentials"))
+
+	q := url.Values{
+		"role":  {"arn:aws:iam::123456789012:role/my-role"},
+		"proxy": {proxy.URL},
+	}
+	cfg, err := gcaws.V2ConfigFromURLParams(ctx, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := cfg.Credentials.Retrieve(ctx)
+	if err != nil {
+		t.Fatalf("assuming the role did not go through the proxy: %v", err)
 	}
 	if creds.AccessKeyID != "AssumeRole" {
 		t.Errorf("got access key ID %q, want the assumed role's credentials", creds.AccessKeyID)
