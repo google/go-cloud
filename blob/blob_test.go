@@ -578,6 +578,75 @@ func TestSetDefaultWriterOptions(t *testing.T) {
 	}
 }
 
+func TestWrappedBucketsKeepSettings(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		wrap func(*Bucket) (*Bucket, error)
+	}{
+		{"PrefixedBucket", func(b *Bucket) (*Bucket, error) { return PrefixedBucket(b, "dir/"), nil }},
+		{"SingleKeyBucket", func(b *Bucket) (*Bucket, error) { return SingleKeyBucket(b, "only"), nil }},
+		{"Sub", func(b *Bucket) (*Bucket, error) {
+			sub, err := b.Sub("dir")
+			if err != nil {
+				return nil, err
+			}
+			return sub.(*Bucket), nil
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			b := &downloaderAtBucket{}
+			bucket := NewBucket(b)
+			if err := bucket.SetDefaultReaderOptions(ReaderOptions{
+				AllowParallelDownload: true,
+				BufferSize:            16 << 20,
+				MaxConcurrency:        8,
+			}); err != nil {
+				t.Fatalf("SetDefaultReaderOptions failed: %v", err)
+			}
+			if err := bucket.SetDefaultWriterOptions(WriterOptions{
+				BufferSize:     32 << 20,
+				MaxConcurrency: 4,
+			}); err != nil {
+				t.Fatalf("SetDefaultWriterOptions failed: %v", err)
+			}
+			calledBack := false
+			bucket.SetIOFSCallback(func() (context.Context, *ReaderOptions) {
+				calledBack = true
+				return ctx, nil
+			})
+
+			wrapped, err := test.wrap(bucket)
+			if err != nil {
+				t.Fatalf("failed to wrap the bucket: %v", err)
+			}
+			defer closeWithErrorCheck(t, wrapped)
+
+			if err := wrapped.Download(ctx, "key", &memWriterAt{}, nil); err != nil {
+				t.Fatalf("Download failed: %v", err)
+			}
+			wantRead := &driver.ReaderOptions{BufferSize: 16 << 20, MaxConcurrency: 8}
+			if diff := cmp.Diff(b.gotReadOpts, wantRead); diff != "" {
+				t.Errorf("DownloadAt got wrong options (-got +want):\n%s", diff)
+			}
+			if err := wrapped.WriteAll(ctx, "key", []byte("contents"), nil); err != nil {
+				t.Fatalf("WriteAll failed: %v", err)
+			}
+			if got, want := b.gotWriteOpts.BufferSize, 32<<20; got != want {
+				t.Errorf("NewTypedWriter got BufferSize = %d, want %d", got, want)
+			}
+			if got, want := b.gotWriteOpts.MaxConcurrency, 4; got != want {
+				t.Errorf("NewTypedWriter got MaxConcurrency = %d, want %d", got, want)
+			}
+			if wrapped.ioFSCallback(); !calledBack {
+				t.Error("the io/fs callback was lost")
+			}
+		})
+	}
+}
+
 func TestSeekAfterReadFailure(t *testing.T) {
 	const filename = "f.txt"
 
