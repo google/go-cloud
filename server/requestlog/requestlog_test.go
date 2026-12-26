@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"go.opentelemetry.io/otel/trace"
 )
@@ -162,5 +163,31 @@ func TestHandlerInformationalStatus(t *testing.T) {
 	}
 	if capture.ent.Status != http.StatusNotFound {
 		t.Errorf("Status = %d; want %d", capture.ent.Status, http.StatusNotFound)
+	}
+}
+
+func TestHandlerResponseController(t *testing.T) {
+	capture := new(captureLogger)
+	s := httptest.NewServer(NewHandler(capture, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		if err := rc.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
+			t.Errorf("SetReadDeadline: %v", err)
+		}
+		if err := rc.SetWriteDeadline(time.Now().Add(time.Minute)); err != nil {
+			t.Errorf("SetWriteDeadline: %v", err)
+		}
+		if err := rc.EnableFullDuplex(); err != nil {
+			t.Errorf("EnableFullDuplex: %v", err)
+		}
+		w.WriteHeader(http.StatusAccepted)
+	})))
+	defer s.Close()
+	resp, err := http.Get(s.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if capture.ent.Status != http.StatusAccepted {
+		t.Errorf("Status = %d; want %d", capture.ent.Status, http.StatusAccepted)
 	}
 }

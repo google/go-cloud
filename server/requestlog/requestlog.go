@@ -228,6 +228,13 @@ func (r *responseStats) size() (hdr, body int64) {
 	return r.hsize, int64(r.wc)
 }
 
+// Unwrap returns the underlying ResponseWriter, so that
+// http.ResponseController can use methods that responseStats doesn't have,
+// such as SetWriteDeadline.
+func (r *responseStats) Unwrap() http.ResponseWriter {
+	return r.w
+}
+
 func (r *responseStats) Hijack() (_ net.Conn, _ *bufio.ReadWriter, err error) {
 	defer func() {
 		if err == nil {
