@@ -126,12 +126,20 @@ func newCollection(keyField string, keyFunc func(docstore.Document) any, opts *O
 	if err != nil {
 		return nil, err
 	}
+	// Continue after the highest revision in the file. Reusing a revision would
+	// hide a conflicting write.
+	var curRevision int64
+	for _, doc := range docs {
+		if rev, ok := doc[opts.RevisionField].(int64); ok {
+			curRevision = max(curRevision, rev)
+		}
+	}
 	return &collection{
 		keyField:    keyField,
 		keyFunc:     keyFunc,
 		docs:        docs,
 		opts:        opts,
-		curRevision: 0,
+		curRevision: curRevision,
 	}, nil
 }
 
