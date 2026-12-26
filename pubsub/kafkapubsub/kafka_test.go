@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -532,4 +533,98 @@ func TestOpenSubscriptionFromURL(t *testing.T) {
 			sub.Shutdown(ctx)
 		}
 	}
+}
+
+// TestURLOpenerDoesNotShareParameters verifies that query parameters only
+// apply to the URL they are in, not to URLs opened later.
+func TestURLOpenerDoesNotShareParameters(t *testing.T) {
+	ctx := context.Background()
+	// There's no broker here, so opening fails, but only after the query
+	// parameters have been processed.
+	o := &URLOpener{Brokers: []string{"localhost:10000"}, Config: MinimalConfig()}
+
+	u, err := url.Parse("kafka://mytopic?key_name=x-partition-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.OpenTopicURL(ctx, u); !errors.Is(err, sarama.ErrOutOfBrokers) {
+		t.Fatalf("%s: got error %v, want %v", u, err, sarama.ErrOutOfBrokers)
+	}
+	if got := o.TopicOptions.KeyName; got != "" {
+		t.Errorf("%s: changed the opener's KeyName to %q", u, got)
+	}
+
+	want := o.Config.Consumer.Offsets.Initial
+	for _, offset := range []string{"oldest", "newest"} {
+		u, err := url.Parse("kafka://mygroup?topic=mytopic&offset=" + offset)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := o.OpenSubscriptionURL(ctx, u); !errors.Is(err, sarama.ErrOutOfBrokers) {
+			t.Fatalf("%s: got error %v, want %v", u, err, sarama.ErrOutOfBrokers)
+		}
+		if got := o.Config.Consumer.Offsets.Initial; got != want {
+			t.Errorf("%s: changed the opener's initial offset to %d, want %d", u, got, want)
+		}
+	}
+
+	// An invalid offset is an error, even without a config.
+	u, err = url.Parse("kafka://mygroup?topic=mytopic&offset=bogus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&URLOpener{Brokers: o.Brokers}).OpenSubscriptionURL(ctx, u); err == nil {
+		t.Errorf("%s: got no error", u)
+	}
+}
+
+// TestOpenSubscriptionURLOffsets verifies that a subscription opened with
+// offset=oldest gets existing messages when another one is opened with
+// offset=newest right after it.
+func TestOpenSubscriptionURLOffsets(t *testing.T) {
+	if !setup.HasDockerTestEnvironment() {
+		t.Skip("Skipping Kafka tests since the Kafka server is not available")
+	}
+	uniqueID := rand.Int()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	topicName := fmt.Sprintf("%s-topic-%d", sanitize(t.Name()), uniqueID)
+	topicCleanup, err := createKafkaTopic(topicName, 1)
+	defer topicCleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := OpenTopic(localBrokerAddrs, MinimalConfig(), topicName, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = topic.Shutdown(ctx) }()
+	if err := topic.Send(ctx, &pubsub.Message{Body: []byte("hello world")}); err != nil {
+		t.Fatal(err)
+	}
+
+	o := &URLOpener{Brokers: localBrokerAddrs, Config: MinimalConfig()}
+	open := func(offset string) *pubsub.Subscription {
+		t.Helper()
+		u, err := url.Parse(fmt.Sprintf("kafka://%s-%d?topic=%s&offset=%s", offset, uniqueID, topicName, offset))
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub, err := o.OpenSubscriptionURL(ctx, u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	oldest := open("oldest")
+	defer func() { _ = oldest.Shutdown(ctx) }()
+	newest := open("newest")
+	defer func() { _ = newest.Shutdown(ctx) }()
+
+	m, err := oldest.Receive(ctx)
+	if err != nil {
+		t.Fatalf("offset=oldest subscription didn't get the existing message: %v", err)
+	}
+	m.Ack()
 }

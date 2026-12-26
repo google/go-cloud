@@ -161,6 +161,7 @@ type URLOpener struct {
 
 // OpenTopicURL opens a pubsub.Topic based on u.
 func (o *URLOpener) OpenTopicURL(ctx context.Context, u *url.URL) (*pubsub.Topic, error) {
+	opts := o.TopicOptions
 	for param, value := range u.Query() {
 		switch param {
 		case "key_name":
@@ -168,18 +169,19 @@ func (o *URLOpener) OpenTopicURL(ctx context.Context, u *url.URL) (*pubsub.Topic
 				return nil, fmt.Errorf("open topic %v: invalid query parameter %q", u, param)
 			}
 
-			o.TopicOptions.KeyName = value[0]
+			opts.KeyName = value[0]
 		default:
 			return nil, fmt.Errorf("open topic %v: invalid query parameter %q", u, param)
 		}
 	}
 
 	topicName := path.Join(u.Host, u.Path)
-	return OpenTopic(o.Brokers, o.Config, topicName, &o.TopicOptions)
+	return OpenTopic(o.Brokers, o.Config, topicName, &opts)
 }
 
 // OpenSubscriptionURL opens a pubsub.Subscription based on u.
 func (o *URLOpener) OpenSubscriptionURL(ctx context.Context, u *url.URL) (*pubsub.Subscription, error) {
+	config := o.Config
 	var topics []string
 	for param, value := range u.Query() {
 		switch param {
@@ -190,22 +192,27 @@ func (o *URLOpener) OpenSubscriptionURL(ctx context.Context, u *url.URL) (*pubsu
 				return nil, fmt.Errorf("open subscription %v: invalid query parameter %q", u, param)
 			}
 
+			var initial int64
 			offset := value[0]
 			switch offset {
 			case "oldest":
-				o.Config.Consumer.Offsets.Initial = sarama.OffsetOldest
+				initial = sarama.OffsetOldest
 			case "newest":
-				o.Config.Consumer.Offsets.Initial = sarama.OffsetNewest
+				initial = sarama.OffsetNewest
 			default:
 				return nil, fmt.Errorf("open subscription %v: invalid query parameter %q", u, offset)
 			}
+			// Copy the config, so that URL parameters don't change o.
+			configCopy := *o.Config
+			configCopy.Consumer.Offsets.Initial = initial
+			config = &configCopy
 		default:
 			return nil, fmt.Errorf("open subscription %v: invalid query parameter %q", u, param)
 		}
 	}
 
 	group := path.Join(u.Host, u.Path)
-	return OpenSubscription(o.Brokers, o.Config, group, topics, &o.SubscriptionOptions)
+	return OpenSubscription(o.Brokers, config, group, topics, &o.SubscriptionOptions)
 }
 
 // MinimalConfig returns a minimal sarama.Config.
