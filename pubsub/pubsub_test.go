@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -624,7 +625,87 @@ func (*failSub) IsRetryable(err error) bool                                { ret
 func (*failSub) CanNack() bool                                             { return false }
 func (*failSub) Close() error                                              { return nil }
 
-// TODO(jba): add a test for retry of SendAcks.
+type ackErrorSub struct {
+	failSub
+	code gcerrors.ErrorCode
+	err  error
+	acks int
+	nack func() error
+}
+
+func (s *ackErrorSub) SendAcks(context.Context, []driver.AckID) error {
+	s.acks++
+	if s.acks == 1 {
+		return s.err
+	}
+	return nil
+}
+
+func (s *ackErrorSub) IsRetryable(err error) bool {
+	return s.failSub.IsRetryable(err) || (s.code == gcerrors.Unknown && err == context.DeadlineExceeded)
+}
+
+func (s *ackErrorSub) ErrorCode(error) gcerrors.ErrorCode              { return s.code }
+func (s *ackErrorSub) CanNack() bool                                   { return s.nack != nil }
+func (s *ackErrorSub) SendNacks(context.Context, []driver.AckID) error { return s.nack() }
+
+func TestAckErrorCodes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		err       error
+		code      gcerrors.ErrorCode
+		wantCode  gcerrors.ErrorCode
+		wantCalls int
+	}{
+		{"throttled", errDriver, gcerrors.ResourceExhausted, gcerrors.OK, 1},
+		{"timeout", errDriver, gcerrors.DeadlineExceeded, gcerrors.OK, 1},
+		{"unavailable", errDriver, gcerrors.Unavailable, gcerrors.OK, 1},
+		{"retryable throttle", errRetry, gcerrors.ResourceExhausted, gcerrors.OK, 2},
+		{"retryable timeout", errRetry, gcerrors.DeadlineExceeded, gcerrors.OK, 1},
+		{"retryable unavailable", errRetry, gcerrors.Unavailable, gcerrors.OK, 2},
+		{"retryable context timeout", context.DeadlineExceeded, gcerrors.Unknown, gcerrors.OK, 2},
+		{"other retryable error", errRetry, gcerrors.Unknown, gcerrors.OK, 2},
+		{"unknown", errDriver, gcerrors.Unknown, gcerrors.Unknown, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := &ackErrorSub{code: tc.code, err: tc.err}
+			sub := NewSubscription(ds, nil, nil)
+			m, err := sub.Receive(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			m.Ack()
+			// Shutdown flushes the ack and reports any unhandled error.
+			err = sub.Shutdown(t.Context())
+			if got := gcerrors.Code(err); got != tc.wantCode {
+				t.Errorf("Shutdown returned %v, want code %v", err, tc.wantCode)
+			}
+			if ds.acks != tc.wantCalls {
+				t.Errorf("got %d SendAcks calls, want %d", ds.acks, tc.wantCalls)
+			}
+		})
+	}
+}
+
+func TestMixedAckErrors(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ds := &ackErrorSub{
+			err:  context.DeadlineExceeded,
+			code: gcerrors.PermissionDenied,
+			nack: func() error {
+				// Let the transient ack failure reach the batcher first.
+				synctest.Wait()
+				return errDriver
+			},
+		}
+		sub := NewSubscription(ds, nil, &batcher.Options{MinBatchSize: 2})
+		sub.ackBatcher.AddNoWait(&driver.AckInfo{AckID: 1, IsAck: true})
+		sub.ackBatcher.AddNoWait(&driver.AckInfo{AckID: 2, IsAck: false})
+		if err := sub.Shutdown(t.Context()); gcerrors.Code(err) != gcerrors.PermissionDenied || !errors.Is(err, errDriver) {
+			t.Fatalf("Shutdown returned %v, want the permanent nack error", err)
+		}
+	})
+}
 
 var errDriver = errors.New("driver error")
 

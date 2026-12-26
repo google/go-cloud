@@ -70,6 +70,9 @@ const (
 
 	// DeadlineExceeded means that The operation timed out.
 	DeadlineExceeded ErrorCode = 11
+
+	// Unavailable means that the service is temporarily unavailable.
+	Unavailable ErrorCode = 12
 )
 
 var (
@@ -107,6 +110,9 @@ var (
 
 	// ErrDeadlineExceeded means that The operation timed out.
 	ErrDeadlineExceeded = errors.New("DeadlineExceeded")
+
+	// ErrUnavailable means that the service is temporarily unavailable.
+	ErrUnavailable = errors.New("Unavailable")
 )
 
 // When adding a new error code, try to use the names defined in google.golang.org/grpc/codes.
@@ -179,6 +185,8 @@ func (e *Error) Unwrap() []error {
 		coded = ErrCanceled
 	case DeadlineExceeded:
 		coded = ErrDeadlineExceeded
+	case Unavailable:
+		coded = ErrUnavailable
 	}
 	if coded != nil {
 		errs = append(errs, coded)
@@ -246,6 +254,8 @@ func GRPCCode(err error) ErrorCode {
 		return Canceled
 	case codes.DeadlineExceeded:
 		return DeadlineExceeded
+	case codes.Unavailable:
+		return Unavailable
 	default:
 		return Unknown
 	}
