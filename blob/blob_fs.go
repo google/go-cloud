@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"gocloud.dev/blob/driver"
 	"gocloud.dev/gcerrors"
 	"gocloud.dev/internal/gcerr"
 )
@@ -240,6 +241,9 @@ func (b *Bucket) Open(path string) (fs.File, error) {
 // Sub implements fs.SubFS.Sub.
 //
 // SetIOFSCallback must be called prior to calling this function.
+//
+// Unlike PrefixedBucket, it doesn't close b. The returned fs.FS must not be used
+// after b is closed.
 func (b *Bucket) Sub(dir string) (fs.FS, error) {
 	if b.ioFSCallback == nil {
 		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "blob: Sub -- SetIOFSCallback must be called before Sub")
@@ -248,7 +252,8 @@ func (b *Bucket) Sub(dir string) (fs.FS, error) {
 		return b, nil
 	}
 	// blob expects directories to end in the delimiter, except at the top level.
-	pb := PrefixedBucket(b, dir+"/")
+	// Don't use PrefixedBucket here, because it closes b.
+	pb := NewBucket(driver.NewPrefixedBucket(b.b, dir+"/"))
 	pb.SetIOFSCallback(b.ioFSCallback)
 	return pb, nil
 }
