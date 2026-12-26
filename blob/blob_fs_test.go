@@ -161,6 +161,26 @@ func TestWalkDir(t *testing.T) {
 	}
 }
 
+// TestSub verifies that fs.Sub works as expected when given a blob.Bucket, and
+// that the blob.Bucket can still be used afterwards.
+func TestSub(t *testing.T) {
+	b := initBucket(t, fsFiles)
+
+	sub, err := fs.Sub(b, "dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fstest.TestFS(sub, "foo.txt", "subdir/foo.txt"); err != nil {
+		t.Errorf("subdirectory: %v", err)
+	}
+	if err := fstest.TestFS(b, fsFiles...); err != nil {
+		t.Errorf("bucket: %v", err)
+	}
+	if err := b.Close(); err != nil {
+		t.Errorf("failed to Close: %v", err)
+	}
+}
+
 // TestCopy verifies that the standard library can copy a blob.Bucket to a
 // directory and to archives, which it only does for regular files.
 func TestCopy(t *testing.T) {
