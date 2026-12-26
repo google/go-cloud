@@ -5,10 +5,10 @@ showInSidenav: true
 toc: true
 ---
 
-The Go CDK's `server` package provides a pre-configured HTTP server with 
-diagnostic hooks for request logging, health checks, and trace exporting via 
-OpenCensus. This guide will show you how to start up and shut down the server,
-as well as how to work with the request logging and health checks.
+The Go CDK's `server` package provides a pre-configured HTTP server with
+diagnostic hooks for request logging, health checks, and tracing and metrics
+via OpenTelemetry. This guide will show you how to start up and shut down the
+server, as well as how to work with the request logging and health checks.
 
 ## Starting up the server
 
@@ -22,7 +22,7 @@ pass `nil` for the options.
 
 You can use the `server.Options` struct to specify a request logger.
 
-The example is shown with the Go CDK [`requestlog`](https://godoc.org/gocloud.dev/server/requestlog) package's `NCSALogger`.
+The example is shown with the Go CDK [`requestlog`](https://pkg.go.dev/gocloud.dev/server/requestlog) package's `NCSALogger`.
 To get logs in the Stackdriver JSON format, use `NewStackdriverLogger` in place
 of `NewNCSALogger`.
 

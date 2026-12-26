@@ -77,11 +77,11 @@ again. If you are submitting code on behalf of your employer, there's
 Tests that interact with cloud providers are written using a replay method,
 where the test is run and actually performs the operations, and the
 requests/results of the operations are stored in a replay file. This replay file
-is then read back in unit tests on Travis, so the tests get to operate with real
-data. Unfortunately, while the Go CDK team can generate these replay files
-against our test cloud infrastructure, it is not yet possible for external
+is then read back in unit tests on GitHub Actions, so the tests get to operate
+with real data. Unfortunately, while the Go CDK team can generate these replay
+files against our test cloud infrastructure, it is not yet possible for external
 contributors to do the same. We want to improve this process in the future and
-are researching how we can do this. If you have any ideas, please 
+are researching how we can do this. If you have any ideas, please
 [file an issue](https://github.com/google/go-cloud/issues/new)!
 
 #### Writing and running tests against a cloud environment
@@ -101,7 +101,7 @@ The Go CDK has a policy to depend only on code licensed under one of the
 [`notice`][notice licenses], [`permissive`][permissive licenses], or
 [`unencumbered`][unencumbered licenses] categories in the
 [Google Open Source Licenses][] documentation. This is enforced with a
-Travis build check that verifies that every dependency is in the
+GitHub Actions check that verifies that every dependency is in the
 [`alldeps` file][]. Do not add new direct or indirect dependencies to the Go CDK
 unless you have verified that the dependency is released under an acceptable
 license.
@@ -116,12 +116,14 @@ license.
 
 *   Follow the normal
     [pull request flow](https://help.github.com/articles/creating-a-pull-request/).
-*   Build your changes using Go 1.11 with Go modules enabled. The Go CDK's
-    continuous integration uses Go modules in order to ensure
-    [reproducible builds](https://research.swtch.com/vgo-repro).
+*   Build your changes with a currently supported Go version. The root
+    `go.mod` currently requires Go 1.26, and CI tests the latest two stable
+    Go releases. The Go CDK's continuous integration uses Go modules in order
+    to ensure [reproducible builds](https://research.swtch.com/vgo-repro).
 *   Test your changes using `go test ./...`. Please add tests that show the
     change does what it says it does, even if there wasn't a test in the first
-    place. Don't add the replay files to your commits.
+    place. Don't add the replay files to your commits. To run the same checks
+    as CI, use `internal/testing/runchecks.sh`.
 *   Feel free to make as many commits as you want; we will squash them all into
     a single commit before merging your change.
 *   Check the diffs, write a useful description (including something like
@@ -129,13 +131,13 @@ license.
     title of your pull request with the name of the affected package, followed
     by a colon, followed by a short summary of the change, like "blob/gcsblob:
     add more tests".
-*   [Travis CI](http://travis-ci.com) will run tests against the PR. This should
-    happen within 10 minutes or so. If a test fails, go back to the coding stage
-    and try to fix the test and push the same branch again. You won't need to
-    make a new pull request, the changes will be rolled directly into the PR you
-    already opened. Wait for Travis again. There is no need to assign a reviewer
-    to the PR, the project team will assign someone for review during the
-    standard [triage](#triaging) process.
+*   [GitHub Actions](https://github.com/google/go-cloud/actions) will run tests
+    and lint against the PR. If a test fails, go back to the coding stage and
+    try to fix the test and push the same branch again. You won't need to make a
+    new pull request, the changes will be rolled directly into the PR you
+    already opened. Wait for GitHub Actions again. There is no need to assign a
+    reviewer to the PR, the project team will assign someone for review during
+    the standard [triage](#triaging) process.
 
 ## Code review
 
@@ -185,10 +187,10 @@ As a contributor:
     that are associated with a specific commit to be lost. This implies that
     once you've sent a Pull Request, you should use `git merge` instead of `git
     rebase` to incorporate commits from the master branch.
--   Travis checks will fail if you haven't run `gofmt -w -s`.
--   Travis checks will fail if your PR has backwards-incompatible changes,
-    unless one of your commits has the strings `BREAKING_CHANGE_OK` in the first
-    line of the commit message.
+-   CI checks will fail if you haven't run `gofmt -w -s`.
+-   If your PR has backwards-incompatible changes, call that out in the PR
+    description and include `BREAKING_CHANGE_OK` in the first line of a commit
+    message so reviewers can spot it. This is not currently enforced by CI.
 
 As a reviewer:
 
