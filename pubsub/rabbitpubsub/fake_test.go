@@ -39,14 +39,23 @@ type fakeConnection struct {
 type fakeChannel struct {
 	conn *fakeConnection
 	// The following fields are protected by conn.mu.
-	deliveryTag     uint64 // counter; used to distinguish published messages
+	publishTag      uint64 // counter; used to distinguish published messages
 	pubChans        []chan<- amqp.Confirmation
 	returnChans     []chan<- amqp.Return
 	closeChans      []chan<- *amqp.Error
-	consumerCancels map[string]func() // from consumer name to cancel func for the context
+	consumerCancels map[string]func()         // from consumer name to cancel func for the context
+	prefetchCount   int                       // maximum size of pendingAck; 0 means no limit
+	deliveryTag     uint64                    // counter; delivery tags are channel-scoped
+	pendingAck      map[uint64]pendingMessage // messages delivered on this channel, by delivery tag
 
 	closeMu sync.Mutex
 	closed  chan struct{}
+}
+
+// A pendingMessage has been delivered, but not acked or nacked.
+type pendingMessage struct {
+	queue *queue
+	msg   amqp.Delivery
 }
 
 // An exchange is a collection of queues.
@@ -59,8 +68,7 @@ type exchange struct {
 
 // A queue holds a set of messages to be delivered.
 type queue struct {
-	messages   []amqp.Delivery
-	pendingAck map[uint64]amqp.Delivery
+	messages []amqp.Delivery
 }
 
 func newFakeConnection() *fakeConnection {
@@ -79,6 +87,7 @@ func (c *fakeConnection) Channel() (amqpChannel, error) {
 	return &fakeChannel{
 		conn:            c,
 		consumerCancels: map[string]func(){},
+		pendingAck:      map[uint64]pendingMessage{},
 		closed:          make(chan struct{}),
 	}, nil
 }
@@ -104,7 +113,7 @@ func (ch *fakeChannel) getExchange(name string) (*exchange, error) {
 // closes the channel and makes it unusable.)
 // It must be called with ch.conn.mu held.
 func (ch *fakeChannel) errorf(code int, reasonFormat string, args ...any) error {
-	_ = ch.Close()
+	ch.closeLocked()
 	return &amqp.Error{Code: code, Reason: fmt.Sprintf(reasonFormat, args...)}
 }
 
@@ -146,7 +155,7 @@ func (ch *fakeChannel) QueueDeclareAndBind(queueName, exchangeName string) error
 	if _, ok := ch.conn.queues[queueName]; ok {
 		return nil
 	}
-	q := &queue{pendingAck: map[uint64]amqp.Delivery{}}
+	q := &queue{}
 	ch.conn.queues[queueName] = q
 	ex.queues = append(ex.queues, q)
 	return nil
@@ -191,12 +200,12 @@ func (ch *fakeChannel) PublishWithContext(ctx context.Context,
 		}
 	} else {
 		// Each published message in the channel gets a new delivery tag, starting at 1.
-		ch.deliveryTag++
+		ch.publishTag++
 		// Convert the Publishing into a Delivery.
 		del := amqp.Delivery{
-			Headers:     pub.Headers,
-			Body:        pub.Body,
-			DeliveryTag: ch.deliveryTag,
+			Headers: pub.Headers,
+			Body:    pub.Body,
+			// DeliveryTag is set when the message is delivered.
 			// We don't care about the other fields.
 		}
 		// All exchanges are "fanout" exchanges, so the message is sent to all queues.
@@ -208,7 +217,7 @@ func (ch *fakeChannel) PublishWithContext(ctx context.Context,
 	// Ack is true even if the message was unroutable.
 	for _, c := range ch.pubChans {
 		select {
-		case c <- amqp.Confirmation{DeliveryTag: ch.deliveryTag, Ack: true}:
+		case c <- amqp.Confirmation{DeliveryTag: ch.publishTag, Ack: true}:
 		case <-ch.closed:
 			return amqp.ErrClosed
 		case <-ch.conn.closed:
@@ -259,46 +268,48 @@ func (ch *fakeChannel) Consume(queueName, consumerName string) (<-chan amqp.Deli
 			case <-ctx.Done():
 				// ignore error
 				return
+			case <-ch.closed:
+				return
+			case <-ch.conn.closed:
+				return
 			}
 		}
 	}()
 	return delc, nil
 }
 
-// Take a message from q, if one is available. We just remove
-// the message from the queue permanently. In a more sophisticated implementation
-// we'd mark it as outstanding and keep it around until it got acked, but we don't
-// need acks for this fake.
+// Take a message from q, if one is available and the prefetch count allows it. The
+// message is kept in ch.pendingAck until it's acked or nacked, or ch is closed.
 func (ch *fakeChannel) takeOneMessage(q *queue) (amqp.Delivery, bool) {
 	ch.conn.mu.Lock()
 	defer ch.conn.mu.Unlock()
-	if len(q.messages) == 0 {
+	if ch.isClosed() || len(q.messages) == 0 {
+		return amqp.Delivery{}, false
+	}
+	if ch.prefetchCount > 0 && len(ch.pendingAck) >= ch.prefetchCount {
 		return amqp.Delivery{}, false
 	}
 	m := q.messages[0]
 	q.messages = q.messages[1:]
-	q.pendingAck[m.DeliveryTag] = m
+	ch.deliveryTag++
+	m.DeliveryTag = ch.deliveryTag
+	ch.pendingAck[m.DeliveryTag] = pendingMessage{queue: q, msg: m}
 	return m, true
 }
 
-// Ack removes the message from q.pendingAck.
+// Ack removes the message from ch.pendingAck.
 func (ch *fakeChannel) Ack(tag uint64) error {
 	if ch.isClosed() {
 		return amqp.ErrClosed
 	}
 	ch.conn.mu.Lock()
 	defer ch.conn.mu.Unlock()
-	for _, q := range ch.conn.queues {
-		if _, ok := q.pendingAck[tag]; ok {
-			delete(q.pendingAck, tag)
-			return nil
-		}
-	}
 	// No error if we couldn't find it to ack it.
+	delete(ch.pendingAck, tag)
 	return nil
 }
 
-// Nack moves the message from q.pendingAck back to q.messages
+// Nack moves the message from ch.pendingAck back to its queue
 // to be redelivered.
 func (ch *fakeChannel) Nack(tag uint64) error {
 	if ch.isClosed() {
@@ -306,14 +317,11 @@ func (ch *fakeChannel) Nack(tag uint64) error {
 	}
 	ch.conn.mu.Lock()
 	defer ch.conn.mu.Unlock()
-	for _, q := range ch.conn.queues {
-		if m, ok := q.pendingAck[tag]; ok {
-			delete(q.pendingAck, tag)
-			q.messages = append(q.messages, m)
-			return nil
-		}
-	}
 	// No error if we couldn't find it to nack it.
+	if p, ok := ch.pendingAck[tag]; ok {
+		delete(ch.pendingAck, tag)
+		p.queue.messages = append(p.queue.messages, p.msg)
+	}
 	return nil
 }
 
@@ -361,24 +369,40 @@ func (ch *fakeChannel) NotifyClose(c chan *amqp.Error) chan *amqp.Error {
 	return c
 }
 
-// Close marks the fakeChannel as closed and sends an error to all channels
-// registered with NotifyClose.
+// Close marks the fakeChannel as closed, requeues the messages that are still
+// pending, and sends an error to all channels registered with NotifyClose.
 func (ch *fakeChannel) Close() error {
 	if chanIsClosed(ch.conn.closed) {
 		return amqp.ErrClosed
 	}
+	// Do this before taking the lock, which a blocked PublishWithContext call holds.
+	ch.markClosed()
+	ch.conn.mu.Lock()
+	defer ch.conn.mu.Unlock()
+	ch.closeLocked()
+	return nil
+}
+
+func (ch *fakeChannel) markClosed() {
 	ch.closeMu.Lock()
-	closeChans := ch.closeChans
+	defer ch.closeMu.Unlock()
 	closeChan(ch.closed)
-	ch.closeMu.Unlock()
-	for _, c := range closeChans {
+}
+
+// closeLocked is like Close, but must be called with ch.conn.mu held.
+func (ch *fakeChannel) closeLocked() {
+	ch.markClosed()
+	for tag, p := range ch.pendingAck {
+		delete(ch.pendingAck, tag)
+		p.queue.messages = append(p.queue.messages, p.msg)
+	}
+	for _, c := range ch.closeChans {
 		// Don't block on notifying.
 		select {
 		case c <- amqp.ErrClosed:
 		default:
 		}
 	}
-	return nil
 }
 
 func (ch *fakeChannel) ExchangeDelete(name string) error {
@@ -397,11 +421,13 @@ func (ch *fakeChannel) QueueDelete(name string) error {
 	return nil
 }
 
-func (ch *fakeChannel) Qos(_, _ int, _ bool) error {
+func (ch *fakeChannel) Qos(prefetchCount, _ int, _ bool) error {
 	if ch.isClosed() {
 		return amqp.ErrClosed
 	}
-
+	ch.conn.mu.Lock()
+	defer ch.conn.mu.Unlock()
+	ch.prefetchCount = prefetchCount
 	return nil
 }
 

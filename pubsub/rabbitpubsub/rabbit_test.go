@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -195,6 +196,75 @@ func TestUnroutable(t *testing.T) {
 	}
 }
 
+// Subscription.Shutdown cancels ReceiveBatch, sends the pending acks and nacks, and
+// then calls Close. Check that this acks the right message, and that all others can
+// be received by another subscription on the same connection.
+func TestSubscriptionShutdown(t *testing.T) {
+	ctx := context.Background()
+	h := &harness{conn: mustDialRabbit(t)}
+	defer h.Close()
+
+	dt, cleanup, err := h.CreateTopic(ctx, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	ds, cleanup, err := h.CreateSubscription(ctx, dt, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	// receive waits up to 5 seconds for n messages.
+	receive := func(ds driver.Subscription, n int) (bodies []string, ackIDs []driver.AckID) {
+		t.Helper()
+		for start := time.Now(); len(bodies) < n && time.Since(start) < 5*time.Second; {
+			ms, err := ds.ReceiveBatch(ctx, n-len(bodies))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range ms {
+				bodies = append(bodies, string(m.Body))
+				ackIDs = append(ackIDs, m.AckID)
+			}
+		}
+		return bodies, ackIDs
+	}
+
+	msgs := []*driver.Message{{Body: []byte("a")}, {Body: []byte("b")}, {Body: []byte("c")}}
+	if err := dt.SendBatch(ctx, msgs); err != nil {
+		t.Fatal(err)
+	}
+	queue := ds.(*subscription).queue
+	prefetchCount := 2 // "c" stays in the queue for now
+	ds1 := newSubscription(h.conn, queue, &SubscriptionOptions{PrefetchCount: &prefetchCount})
+	got, ackIDs := receive(ds1, 2)
+	if want := []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := ds1.ReceiveBatch(canceled, 1); !errors.Is(err, context.Canceled) {
+		t.Fatalf("got error %v, want %v", err, context.Canceled)
+	}
+	if err := ds1.SendAcks(ctx, ackIDs[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds1.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	got, _ = receive(ds, 2)
+	slices.Sort(got)
+	if want := []string{"b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("after Close, got %q, want %q", got, want)
+	}
+	if ms, err := ds.ReceiveBatch(ctx, 1); err != nil || len(ms) != 0 {
+		t.Errorf("got %d more messages and error %v, want none", len(ms), err)
+	}
+}
+
 func TestErrorCode(t *testing.T) {
 	for _, test := range []struct {
 		in   error
@@ -249,7 +319,8 @@ func TestRunWithContext(t *testing.T) {
 	e := errors.New("")
 	// f sleeps for a bit just to give the scheduler a chance to run.
 	f := func() error { time.Sleep(100 * time.Millisecond); return e }
-	got := runWithContext(context.Background(), f)
+	noCleanup := func() { t.Error("unexpected call to cleanup") }
+	got := runWithContext(context.Background(), f, noCleanup)
 	if want := e; got != want {
 		t.Errorf("got %v, want %v", got, want)
 	}
@@ -257,9 +328,22 @@ func TestRunWithContext(t *testing.T) {
 	// runWithContext will return ctx.Err if context is done.
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	got = runWithContext(ctx, f)
+	got = runWithContext(ctx, f, noCleanup)
 	if want := context.Canceled; got != want {
 		t.Errorf("got %v, want %v", got, want)
+	}
+
+	// It will also call cleanup if its argument succeeds later.
+	cleaned := make(chan bool)
+	f = func() error { time.Sleep(100 * time.Millisecond); return nil }
+	got = runWithContext(ctx, f, func() { close(cleaned) })
+	if want := context.Canceled; got != want {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	select {
+	case <-cleaned:
+	case <-time.After(5 * time.Second):
+		t.Error("cleanup was not called")
 	}
 }
 
