@@ -240,7 +240,8 @@ func (w *watcher) WatchVariable(ctx context.Context, prev driver.State) (driver.
 	}
 
 	// When endpoint returns the same response again, we return nil as state to not trigger variable update.
-	if prev != nil && bytes.Equal(respBodyBytes, prev.(*state).rawBytes) {
+	// An error has no raw bytes.
+	if s, ok := prev.(*state); ok && s.err == nil && bytes.Equal(respBodyBytes, s.rawBytes) {
 		return nil, w.wait
 	}
 

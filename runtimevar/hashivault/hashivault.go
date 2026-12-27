@@ -429,10 +429,9 @@ func (w *watcher) WatchVariable(ctx context.Context, prev driver.State) (driver.
 		}
 	}
 
-	if prev != nil {
-		if prevState, ok := prev.(*state); ok && bytes.Equal(rawBytes, prevState.rawBytes) {
-			return nil, w.wait
-		}
+	// See if it's the same raw bytes as before. An error has no raw bytes.
+	if s, ok := prev.(*state); ok && s.err == nil && bytes.Equal(rawBytes, s.rawBytes) {
+		return nil, w.wait
 	}
 
 	val, err := w.decoder.Decode(ctx, rawBytes)

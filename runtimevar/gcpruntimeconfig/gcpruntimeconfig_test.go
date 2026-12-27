@@ -25,8 +25,10 @@ import (
 	"gocloud.dev/runtimevar/driver"
 	"gocloud.dev/runtimevar/drivertest"
 	pb "google.golang.org/genproto/googleapis/cloud/runtimeconfig/v1beta1"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 // This constant records the project used for the last --record.
@@ -140,6 +142,42 @@ func (verifyAs) ErrorCheck(v *runtimevar.Variable, err error) error {
 }
 
 // Runtimeconfigurator-specific tests.
+
+// fakeClient has a single variable, which doesn't exist if it's nil.
+type fakeClient struct {
+	pb.RuntimeConfigManagerClient
+	variable *pb.Variable
+}
+
+func (c *fakeClient) GetVariable(context.Context, *pb.GetVariableRequest, ...grpc.CallOption) (*pb.Variable, error) {
+	if c.variable == nil {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	return c.variable, nil
+}
+
+func TestEmptyValueAfterError(t *testing.T) {
+	ctx := context.Background()
+	client := &fakeClient{}
+	w, err := newWatcher(client, variableKey("empty"), runtimevar.StringDecoder, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	state, _ := w.WatchVariable(ctx, nil)
+	if _, err := state.Value(); err == nil {
+		t.Fatal("got nil error, want an error for a variable that doesn't exist")
+	}
+	client.variable = &pb.Variable{Contents: &pb.Variable_Text{}, UpdateTime: timestamppb.Now()}
+	state, _ = w.WatchVariable(ctx, state)
+	if state == nil {
+		t.Fatal("got nil state, want a non-nil state with an empty value")
+	}
+	if got, err := state.Value(); err != nil || got != "" {
+		t.Errorf("got %v, %v, want an empty string", got, err)
+	}
+}
 
 func TestEquivalentError(t *testing.T) {
 	tests := []struct {

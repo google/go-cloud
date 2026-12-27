@@ -219,8 +219,8 @@ func (w *watcher) WatchVariable(ctx context.Context, prev driver.State) (driver.
 	if err != nil {
 		return errorState(err, prev), w.wait
 	}
-	// See if it's the same raw bytes as before.
-	if prev != nil && bytes.Equal(b, prev.(*state).rawBytes) {
+	// See if it's the same raw bytes as before. An error has no raw bytes.
+	if s, ok := prev.(*state); ok && s.err == nil && bytes.Equal(b, s.rawBytes) {
 		// No change!
 		return nil, w.wait
 	}

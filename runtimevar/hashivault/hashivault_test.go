@@ -19,6 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path"
 	"testing"
 	"time"
@@ -134,6 +136,46 @@ func (verifyAs) ErrorCheck(v *runtimevar.Variable, err error) error {
 func TestNoConfigError(t *testing.T) {
 	if _, err := Dial(context.Background(), nil); err == nil {
 		t.Error("got nil, want no auth Config provided")
+	}
+}
+
+func TestEmptyValueAfterError(t *testing.T) {
+	ctx := context.Background()
+	exists := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !exists {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"data": {"data": {"value": ""}}}`)
+	}))
+	defer server.Close()
+	client, err := Dial(ctx, &Config{
+		Token: "fake",
+		APIConfig: api.Config{
+			Address: server.URL,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := newWatcher(client, "empty", runtimevar.StringDecoder, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+
+	state, _ := w.WatchVariable(ctx, nil)
+	if _, err := state.Value(); err == nil {
+		t.Fatal("got nil error, want an error for a variable that doesn't exist")
+	}
+	exists = true
+	state, _ = w.WatchVariable(ctx, state)
+	if state == nil {
+		t.Fatal("got nil state, want a non-nil state with an empty value")
+	}
+	if got, err := state.Value(); err != nil || got != "" {
+		t.Errorf("got %v, %v, want an empty string", got, err)
 	}
 }
 
