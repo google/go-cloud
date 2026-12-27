@@ -130,15 +130,27 @@ func newCollection(keyField string, keyFunc func(docstore.Document) any, opts *O
 	// Continue after the highest revision in the file. Reusing a revision would
 	// hide a conflicting write.
 	var curRevision int64
-	for _, doc := range docs {
-		if rev, ok := doc[opts.RevisionField].(int64); ok {
-			curRevision = max(curRevision, rev)
+	byKey := make(mapOfDocs, len(docs))
+	for k, doc := range docs {
+		rev, _ := doc[opts.RevisionField].(int64)
+		curRevision = max(curRevision, rev)
+		// Files written by older versions hold the keys as the caller passed them,
+		// so they can have the same key with different Go types. Keep the newest.
+		key, err := comparableKey(k)
+		if err != nil {
+			return nil, err
 		}
+		if prev, ok := byKey[key]; ok {
+			if prevRev, _ := prev[opts.RevisionField].(int64); prevRev > rev {
+				continue
+			}
+		}
+		byKey[key] = doc
 	}
 	return &collection{
 		keyField:    keyField,
 		keyFunc:     keyFunc,
-		docs:        docs,
+		docs:        byKey,
 		opts:        opts,
 		curRevision: curRevision,
 	}, nil
@@ -194,11 +206,43 @@ type collection struct {
 func (c *collection) Key(doc driver.Document) (any, error) {
 	if c.keyField != "" {
 		key, _ := doc.GetField(c.keyField) // no error on missing key, and it will be nil
-		return key, nil
+		return comparableKey(key)
 	}
 	key := c.keyFunc(doc.Origin)
 	if key == nil || driver.IsEmptyValue(reflect.ValueOf(key)) {
 		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "missing document key")
+	}
+	return comparableKey(key)
+}
+
+// bytesKey is a binary key value. Keys must be comparable, and a []byte is not.
+// It is a separate type so that it never equals a string key.
+type bytesKey string
+
+func (k bytesKey) String() string { return fmt.Sprint([]byte(k)) }
+
+// comparableKey returns the form of key that identifies a document. Keys that
+// are encoded to the same number, string, bool or bytes are the same key, even
+// if their Go types differ: a document is stored encoded, so for example an int
+// key is an int64 when the document is read into a map.
+func comparableKey(key any) (any, error) {
+	v := reflect.ValueOf(key)
+	if key == nil || v.Kind() == reflect.Pointer {
+		return key, nil // docstore handles missing keys, and rejects pointers
+	}
+	if _, ok := key.(bytesKey); ok {
+		return key, nil // loaded from a file
+	}
+	if enc, err := encodeValue(key); err == nil {
+		switch enc := enc.(type) {
+		case int64, float64, string, bool:
+			return enc, nil
+		case []byte:
+			return bytesKey(enc), nil
+		}
+	}
+	if !v.Comparable() {
+		return nil, gcerr.Newf(gcerr.InvalidArgument, nil, "document key %v of type %[1]T is not comparable", key)
 	}
 	return key, nil
 }
@@ -656,6 +700,8 @@ func init() {
 	gob.Register(map[string]any{})
 	gob.Register([]any{})
 	gob.Register(time.Time{})
+	// It also needs to know the types of keys.
+	gob.Register(bytesKey(""))
 }
 
 // Read a map from the filename if is is not empty and the file exists.
