@@ -96,7 +96,8 @@ type Encoder interface {
 
 // Encode encodes the value using the given Encoder. It traverses the value,
 // iterating over arrays, slices, maps and the exported fields of structs. If it
-// encounters a non-nil pointer, it encodes the value that it points to.
+// encounters a non-nil pointer, it encodes the value that it points to. Nil
+// pointers and interfaces are encoded as nil.
 // Encode treats a few interfaces specially:
 //
 // If the value implements encoding.BinaryMarshaler, Encode invokes MarshalBinary
@@ -124,6 +125,12 @@ func encode(v reflect.Value, enc Encoder) error {
 	if done {
 		return err
 	}
+	// Check for nil before looking for marshalers: calling one of their methods
+	// on a nil pointer or interface usually panics.
+	if (v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface) && v.IsNil() {
+		enc.EncodeNil()
+		return nil
+	}
 	if v.Type().Implements(binaryMarshalerType) {
 		bytes, err := v.Interface().(encoding.BinaryMarshaler).MarshalBinary()
 		if err != nil {
@@ -133,15 +140,11 @@ func encode(v reflect.Value, enc Encoder) error {
 		return nil
 	}
 	if v.Type().Implements(protoMessageType) {
-		if v.IsNil() {
-			enc.EncodeNil()
-		} else {
-			bytes, err := proto.Marshal(v.Interface().(proto.Message))
-			if err != nil {
-				return err
-			}
-			enc.EncodeBytes(bytes)
+		bytes, err := proto.Marshal(v.Interface().(proto.Message))
+		if err != nil {
+			return err
 		}
+		enc.EncodeBytes(bytes)
 		return nil
 	}
 	if reflect.PtrTo(v.Type()).Implements(protoMessageType) {
@@ -181,17 +184,7 @@ func encode(v reflect.Value, enc Encoder) error {
 		return encodeList(v, enc)
 	case reflect.Map:
 		return encodeMap(v, enc)
-	case reflect.Pointer:
-		if v.IsNil() {
-			enc.EncodeNil()
-			return nil
-		}
-		return encode(v.Elem(), enc)
-	case reflect.Interface:
-		if v.IsNil() {
-			enc.EncodeNil()
-			return nil
-		}
+	case reflect.Pointer, reflect.Interface:
 		return encode(v.Elem(), enc)
 
 	case reflect.Struct:

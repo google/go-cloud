@@ -15,6 +15,7 @@
 package driver
 
 import (
+	"encoding"
 	"errors"
 	"fmt"
 	"reflect"
@@ -131,6 +132,11 @@ func TestEncode(t *testing.T) {
 		{tm, tmb},
 		{ts, tsb},
 		{te{'A'}, "A"},
+		{(*te)(nil), nil},
+		{(*time.Time)(nil), nil},
+		{(*tspb.Timestamp)(nil), nil},
+		{[]*te{nil, {'A'}}, []any{nil, "A"}},
+		{struct{ M encoding.TextMarshaler }{}, map[string]any{"M": nil}},
 		{special(17), 17},
 		{myString("x"), "x"},
 		{[]myString{"x"}, []any{"x"}},
