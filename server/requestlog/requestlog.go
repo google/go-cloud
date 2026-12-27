@@ -249,6 +249,10 @@ func (r *responseStats) Hijack() (_ net.Conn, _ *bufio.ReadWriter, err error) {
 
 func (r *responseStats) Flush() {
 	if fl, ok := r.w.(http.Flusher); ok {
+		if r.code == 0 {
+			// Flush sends the response header if that hasn't happened yet.
+			r.WriteHeader(http.StatusOK)
+		}
 		fl.Flush()
 	}
 }

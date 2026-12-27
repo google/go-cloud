@@ -191,3 +191,26 @@ func TestHandlerResponseController(t *testing.T) {
 		t.Errorf("Status = %d; want %d", capture.ent.Status, http.StatusAccepted)
 	}
 }
+
+func TestHandlerFlush(t *testing.T) {
+	// Flushing before the first Write sends the response header with status 200,
+	// so later changes to the status and the header have no effect.
+	r, err := http.NewRequest("GET", "http://localhost/foo", nil)
+	if err != nil {
+		t.Fatal("NewRequest:", err)
+	}
+	ent, _, err := roundTrip(r, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		w.Header().Set("Too-Late", "not sent")
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	if err != nil {
+		t.Fatal("Could not get entry:", err)
+	}
+	if ent.Status != http.StatusOK {
+		t.Errorf("Status = %d; want %d", ent.Status, http.StatusOK)
+	}
+	if want := int64(len("\r\n")); ent.ResponseHeaderSize != want {
+		t.Errorf("ResponseHeaderSize = %d; want %d", ent.ResponseHeaderSize, want)
+	}
+}
