@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"gocloud.dev/docstore"
@@ -580,6 +581,47 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 	if !cmp.Equal(got, docs) {
 		t.Errorf("\ngot  %v\nwant %v", got, docs)
+	}
+}
+
+func TestSaveAndLoadAllTypes(t *testing.T) {
+	// Every value that a document can hold must survive a save and load.
+	ctx := context.Background()
+	opts := &Options{Filename: filepath.Join(t.TempDir(), "allTypes")}
+	coll, err := OpenCollection(drivertest.KeyField, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := docmap{
+		drivertest.KeyField: "k",
+		"nil":               nil,
+		"bool":              true,
+		"int":               int64(1),
+		"float":             1.5,
+		"string":            "s",
+		"bytes":             []byte("b"),
+		"time":              time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC),
+		"list":              []any{int64(1), nil, []any{"x"}},
+		"map":               map[string]any{"a": map[string]any{"b": int64(2)}},
+	}
+	if err := coll.Put(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+	if err := coll.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	coll, err = OpenCollection(drivertest.KeyField, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+	got := docmap{drivertest.KeyField: "k"}
+	if err := coll.Get(ctx, got); err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("got, want: %s", diff)
 	}
 }
 

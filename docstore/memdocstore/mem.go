@@ -49,6 +49,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"gocloud.dev/docstore"
 	"gocloud.dev/docstore/driver"
@@ -648,6 +649,14 @@ func (c *collection) Close() error {
 }
 
 type mapOfDocs = map[any]storedDoc
+
+func init() {
+	// gob needs to know the types that the encoder stores in a document, other
+	// than the basic types it already registers.
+	gob.Register(map[string]any{})
+	gob.Register([]any{})
+	gob.Register(time.Time{})
+}
 
 // Read a map from the filename if is is not empty and the file exists.
 // Otherwise return an empty (not nil) map.
