@@ -278,8 +278,8 @@ func TestCancelTwoReceives(t *testing.T) {
 	go func() {
 		_, err := s.Receive(context.Background())
 		// This should happen at the very end of the test, during Shutdown.
-		if err != context.Canceled {
-			t.Errorf("got %v, want context.Canceled", err)
+		if !errors.Is(err, errSubscriptionShutdown) {
+			t.Errorf("got %v, want %v", err, errSubscriptionShutdown)
 		}
 	}()
 	<-inReceiveBatch
@@ -434,6 +434,70 @@ func TestShutdownNacksPrefetched(t *testing.T) {
 				t.Errorf("nacks (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// closeCountSub counts Close calls, and fails SendAcks with ackErr.
+type closeCountSub struct {
+	*driverSub
+	ackErr error
+	closed int
+}
+
+func (s *closeCountSub) SendAcks(context.Context, []driver.AckID) error { return s.ackErr }
+
+func (s *closeCountSub) Close() error {
+	s.closed++
+	return nil
+}
+
+// TestReceiveAfterShutdown verifies that Receive and Shutdown keep returning
+// errSubscriptionShutdown after Shutdown cancels a ReceiveBatch call in flight.
+func TestReceiveAfterShutdown(t *testing.T) {
+	ctx := context.Background()
+	ds := &closeCountSub{driverSub: NewDriverSub()}
+	s := NewSubscription(ds, nil, nil)
+	started := make(chan struct{})
+	s.preReceiveBatchHook = func(int) { close(started) }
+	errc := make(chan error, 1)
+	go func() {
+		_, err := s.Receive(ctx)
+		errc <- err
+	}()
+	<-started
+	shutdownSubscription(ctx, t, s)
+	if err := <-errc; !errors.Is(err, errSubscriptionShutdown) {
+		t.Errorf("Receive in flight: got %v, want %v", err, errSubscriptionShutdown)
+	}
+	if _, err := s.Receive(ctx); !errors.Is(err, errSubscriptionShutdown) {
+		t.Errorf("Receive after Shutdown: got %v, want %v", err, errSubscriptionShutdown)
+	}
+	if err := s.Shutdown(ctx); !errors.Is(err, errSubscriptionShutdown) {
+		t.Errorf("second Shutdown: got %v, want %v", err, errSubscriptionShutdown)
+	}
+	if ds.closed != 1 {
+		t.Errorf("driver was closed %d times, want 1", ds.closed)
+	}
+}
+
+// TestShutdownReturnsAckError verifies that Shutdown returns an error from
+// flushing acks, and that the Subscription still counts as shut down.
+func TestShutdownReturnsAckError(t *testing.T) {
+	ctx := context.Background()
+	ds := &closeCountSub{driverSub: NewDriverSub(), ackErr: errors.New("ack failed")}
+	ds.q = []*driver.Message{{Body: []byte("x")}}
+	// Hold the ack until Shutdown.
+	s := NewSubscription(ds, nil, &batcher.Options{MinBatchSize: 2})
+	m, err := s.Receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Ack()
+	if err := s.Shutdown(ctx); !errors.Is(err, ds.ackErr) {
+		t.Errorf("Shutdown: got %v, want %v", err, ds.ackErr)
+	}
+	if _, err := s.Receive(ctx); !errors.Is(err, errSubscriptionShutdown) {
+		t.Errorf("Receive after Shutdown: got %v, want %v", err, errSubscriptionShutdown)
 	}
 }
 
