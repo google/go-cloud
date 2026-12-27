@@ -29,6 +29,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"gocloud.dev/blob"
 	"gocloud.dev/blob/driver"
@@ -897,6 +898,49 @@ func TestListNoDelimiterKeyOrder(t *testing.T) {
 				if !slices.Equal(got, want) {
 					t.Errorf("pageSize %d: got %v, want %v", pageSize, got, want)
 				}
+			}
+		})
+	}
+}
+
+// TestFailedUploadKeepsBlob checks that an Upload whose reader fails halfway
+// doesn't replace the existing blob with a truncated one.
+func TestFailedUploadKeepsBlob(t *testing.T) {
+	for _, metadata := range []metadataOption{MetadataInSidecar, MetadataDontWrite} {
+		t.Run(fmt.Sprintf("metadata=%q", metadata), func(t *testing.T) {
+			ctx := context.Background()
+			dir := t.TempDir()
+			b, err := OpenBucket(dir, &Options{Metadata: metadata, NoTempDir: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeWithErrorCheck(t, b)
+			const content = "hello world"
+			opts := &blob.WriterOptions{ContentType: "text/plain"}
+			if err := b.WriteAll(ctx, "key", []byte(content), opts); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			errRead := errors.New("connection lost")
+			r := io.MultiReader(strings.NewReader("goodbye"), iotest.ErrReader(errRead))
+			if err := b.Upload(ctx, "key", r, opts); !errors.Is(err, errRead) {
+				t.Errorf("got Upload error %v, want %v", err, errRead)
+			}
+
+			if got, err := b.ReadAll(ctx, "key"); err != nil || string(got) != content {
+				t.Errorf("after the failed Upload, got %q, %v; want %q", got, err, content)
+			}
+			// The temporary file should be gone, too.
+			after, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(after) != len(before) {
+				t.Errorf("got files %v after the failed Upload, want %v", after, before)
 			}
 		})
 	}
