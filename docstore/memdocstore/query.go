@@ -17,6 +17,7 @@ package memdocstore
 import (
 	"context"
 	"io"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -186,8 +187,40 @@ func compare(x1, x2 any, op string) (int, bool) {
 	return 0, false
 }
 
+// unsortable is the sortRank of values that have no order.
+const unsortable = 3
+
+// sortRank returns the position in sorted documents of the group of values that
+// x belongs to. Only values in the same group can be compared with each other.
+func sortRank(x any) int {
+	switch x := x.(type) {
+	case int64:
+		return 0
+	case float64:
+		if math.IsNaN(x) {
+			return unsortable
+		}
+		return 0
+	case string:
+		return 1
+	case time.Time:
+		return 2
+	default: // includes nil, for a missing field
+		return unsortable
+	}
+}
+
+// sortDocs sorts docs by field. Documents whose field is missing or can't be
+// sorted come last in both directions.
 func sortDocs(docs []storedDoc, field string, asc bool) {
 	sort.Slice(docs, func(i, j int) bool {
+		ri, rj := sortRank(docs[i][field]), sortRank(docs[j][field])
+		if ri != rj {
+			return ri < rj
+		}
+		if ri == unsortable {
+			return false
+		}
 		c, ok := compare(docs[i][field], docs[j][field], ">")
 		if !ok {
 			return false
