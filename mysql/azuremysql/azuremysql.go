@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/XSAM/otelsql"
 	"github.com/go-sql-driver/mysql"
@@ -66,23 +67,28 @@ func (uo *URLOpener) OpenMySQLURL(ctx context.Context, u *url.URL) (*sql.DB, err
 	if u.Host == "" {
 		return nil, fmt.Errorf("open Azure database: empty endpoint")
 	}
-	password, _ := u.User.Password()
 	c := &connector{
-		cfg: &mysql.Config{
-			Net:                     "tcp",
-			Addr:                    u.Host,
-			User:                    u.User.Username(),
-			Passwd:                  password,
-			AllowCleartextPasswords: true,
-			AllowNativePasswords:    true,
-			DBName:                  strings.TrimPrefix(u.Path, "/"),
-		},
+		cfg:      configFromURL(u),
 		provider: source,
 		sem:      make(chan struct{}, 1),
 		ready:    make(chan struct{}),
 	}
 	c.sem <- struct{}{}
 	return otelsql.OpenDB(c, uo.TraceOpts...), nil
+}
+
+func configFromURL(u *url.URL) *mysql.Config {
+	password, _ := u.User.Password()
+	return &mysql.Config{
+		Net:                     "tcp",
+		Addr:                    u.Host,
+		User:                    u.User.Username(),
+		Passwd:                  password,
+		AllowCleartextPasswords: true,
+		AllowNativePasswords:    true,
+		DBName:                  strings.TrimPrefix(u.Path, "/"),
+		Loc:                     time.UTC, // the driver panics on time.Time arguments if it's nil
+	}
 }
 
 type connector struct {

@@ -22,6 +22,7 @@ package azuremysql
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"testing"
 
 	"gocloud.dev/internal/testing/terraform"
@@ -63,5 +64,15 @@ func TestURLOpener(t *testing.T) {
 	}
 	if err := db.Close(); err != nil {
 		t.Error("Close: ", err)
+	}
+}
+
+func TestConfigFromURL(t *testing.T) {
+	u, err := url.Parse("azuremysql://user:password@myinstance.mysql.database.azure.com/mydb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if configFromURL(u).Loc == nil {
+		t.Error("Loc is nil, so the driver panics on time.Time arguments")
 	}
 }
