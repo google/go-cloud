@@ -531,11 +531,14 @@ func (w *Writer) uploadAndClose(r io.Reader) (err error) {
 			_, err = w.ReadFrom(r)
 		}
 	}
-	cerr := w.Close()
-	if err == nil && cerr != nil {
-		err = cerr
+	if err != nil {
+		// Cancel the write before closing the driver's Writer; otherwise, Close
+		// would replace the blob with whatever was written so far.
+		w.cancel()
+		_ = w.Close()
+		return err
 	}
-	return err
+	return w.Close()
 }
 
 // ListOptions sets options for listing blobs via Bucket.List.
@@ -1219,6 +1222,7 @@ func (b *Bucket) WriteAll(ctx context.Context, key string, p []byte, opts *Write
 		return err
 	}
 	if _, err := w.Write(p); err != nil {
+		w.cancel() // cancel before Close cancels the write
 		_ = w.Close()
 		return err
 	}
@@ -1226,6 +1230,8 @@ func (b *Bucket) WriteAll(ctx context.Context, key string, p []byte, opts *Write
 }
 
 // Upload reads from an io.Reader r and writes into a blob.
+//
+// If reading from r fails, the write is aborted, and any previous blob is kept.
 //
 // opts.ContentType is required.
 func (b *Bucket) Upload(ctx context.Context, key string, r io.Reader, opts *WriterOptions) error {

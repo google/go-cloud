@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/google/go-cmp/cmp"
 	"gocloud.dev/blob/driver"
@@ -259,6 +260,97 @@ func TestUploader(t *testing.T) {
 	}
 	if !lb.w.uploaded {
 		t.Error("Uploader wasn't called")
+	}
+}
+
+// abortBucket hands out Writers that fail with writeErr, and records whether
+// the write had been canceled by the time the Writer was closed.
+type abortBucket struct {
+	driver.Bucket
+	writeErr         error
+	closed, canceled bool
+}
+
+type abortWriter struct {
+	b   *abortBucket
+	ctx context.Context
+}
+
+func (w *abortWriter) Write(p []byte) (int, error) { return len(p), w.b.writeErr }
+
+func (w *abortWriter) Close() error {
+	w.b.closed = true
+	w.b.canceled = w.ctx.Err() != nil
+	return w.ctx.Err()
+}
+
+func (b *abortBucket) NewTypedWriter(ctx context.Context, key, contentType string, opts *driver.WriterOptions) (driver.Writer, error) {
+	return &abortWriter{b: b, ctx: ctx}, nil
+}
+
+func (*abortBucket) Close() error                           { return nil }
+func (*abortBucket) ErrorCode(err error) gcerrors.ErrorCode { return gcerrors.Unknown }
+
+// TestFailedWriteIsAborted tests that Upload and WriteAll cancel the write
+// before closing the driver's Writer if they weren't able to write everything.
+// Otherwise, Close would replace the blob with a truncated one.
+func TestFailedWriteIsAborted(t *testing.T) {
+	content := bytes.Repeat([]byte{'A'}, 2*sniffLen)
+	upload := func(b *Bucket, r io.Reader) error {
+		return b.Upload(context.Background(), "key", r, &WriterOptions{ContentType: "text/plain"})
+	}
+	writeAll := func(b *Bucket) error { return b.WriteAll(context.Background(), "key", content, nil) }
+	tests := []struct {
+		description string
+		bucket      *abortBucket
+		write       func(*Bucket) error
+		wantErr     error
+	}{
+		{
+			description: "Upload",
+			bucket:      &abortBucket{},
+			write:       func(b *Bucket) error { return upload(b, bytes.NewReader(content)) },
+		},
+		{
+			description: "Upload with a failing reader",
+			bucket:      &abortBucket{},
+			write: func(b *Bucket) error {
+				return upload(b, io.MultiReader(bytes.NewReader(content), iotest.ErrReader(errFake)))
+			},
+			wantErr: errFake,
+		},
+		{
+			description: "Upload with a failing Write",
+			bucket:      &abortBucket{writeErr: errFake},
+			write:       func(b *Bucket) error { return upload(b, bytes.NewReader(content)) },
+			wantErr:     errFake,
+		},
+		{
+			description: "WriteAll",
+			bucket:      &abortBucket{},
+			write:       writeAll,
+		},
+		{
+			description: "WriteAll with a failing Write",
+			bucket:      &abortBucket{writeErr: errFake},
+			write:       writeAll,
+			wantErr:     errFake,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.description, func(t *testing.T) {
+			b := NewBucket(tc.bucket)
+			defer closeWithErrorCheck(t, b)
+			if err := tc.write(b); !errors.Is(err, tc.wantErr) {
+				t.Errorf("got error %v, want %v", err, tc.wantErr)
+			}
+			if !tc.bucket.closed {
+				t.Error("the driver's Writer wasn't closed")
+			}
+			if want := tc.wantErr != nil; tc.bucket.canceled != want {
+				t.Errorf("write canceled before Close: got %t, want %t", tc.bucket.canceled, want)
+			}
+		})
 	}
 }
 
