@@ -347,6 +347,49 @@ func TestBeforeWriteErrorRemovesTempFile(t *testing.T) {
 	}
 }
 
+func TestNotFound(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	b, err := OpenBucket(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, b)
+	for _, key := range []string{"file", "dir/file"} {
+		if err := b.WriteAll(ctx, key, []byte("hello"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	emptyDir := filepath.Join(dir, "empty")
+	if err := os.Mkdir(emptyDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range []string{
+		"file/below", // the parent is a blob
+		"dir",        // a directory with a blob in it
+		"empty",      // an empty directory
+	} {
+		t.Run(key, func(t *testing.T) {
+			if exists, err := b.Exists(ctx, key); exists || err != nil {
+				t.Errorf("Exists: got %t, %v, want false, nil", exists, err)
+			}
+			if _, err := b.ReadAll(ctx, key); gcerrors.Code(err) != gcerrors.NotFound {
+				t.Errorf("ReadAll: got %v, want NotFound", err)
+			}
+			if err := b.Copy(ctx, "copy", key, nil); gcerrors.Code(err) != gcerrors.NotFound {
+				t.Errorf("Copy: got %v, want NotFound", err)
+			}
+			if err := b.Delete(ctx, key); gcerrors.Code(err) != gcerrors.NotFound {
+				t.Errorf("Delete: got %v, want NotFound", err)
+			}
+		})
+	}
+	if _, err := os.Stat(emptyDir); err != nil {
+		t.Errorf("Delete removed a directory: %v", err)
+	}
+}
+
 func TestSignedURLReturnsUnimplementedWithNoURLSigner(t *testing.T) {
 	dir := t.TempDir()
 

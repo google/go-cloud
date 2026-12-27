@@ -80,6 +80,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"gocloud.dev/blob"
@@ -390,6 +391,15 @@ func (b *bucket) path(key string) (string, error) {
 	return path, nil
 }
 
+// notExist returns os.ErrNotExist if err says that a parent of a key's path is
+// a file: with a blob "a", there is no blob "a/b". Other errors are unchanged.
+func notExist(err error) error {
+	if errors.Is(err, syscall.ENOTDIR) {
+		return os.ErrNotExist
+	}
+	return err
+}
+
 // forKey returns the full path, os.FileInfo, and attributes for key.
 func (b *bucket) forKey(key string) (string, os.FileInfo, *xattrs, error) {
 	path, err := b.path(key)
@@ -398,7 +408,7 @@ func (b *bucket) forKey(key string) (string, os.FileInfo, *xattrs, error) {
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, notExist(err)
 	}
 	if info.IsDir() {
 		return "", nil, nil, os.ErrNotExist
@@ -1043,6 +1053,14 @@ func (b *bucket) Delete(ctx context.Context, key string, opts *driver.DeleteOpti
 	path, err := b.path(key)
 	if err != nil {
 		return err
+	}
+	// A directory isn't a blob, but os.Remove removes it if it's empty.
+	info, err := os.Lstat(path)
+	if err != nil {
+		return notExist(err)
+	}
+	if info.IsDir() {
+		return os.ErrNotExist
 	}
 	err = os.Remove(path)
 	if err != nil {
