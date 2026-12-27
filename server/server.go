@@ -161,9 +161,9 @@ func (srv *Server) ListenAndServeTLS(addr, certFile, keyFile string) error {
 
 // Shutdown gracefully shuts down the server without interrupting any active connections.
 func (srv *Server) Shutdown(ctx context.Context) error {
-	if srv.driver == nil {
-		return nil
-	}
+	// ListenAndServe usually runs in another goroutine, and may not have set
+	// the default driver yet.
+	srv.init()
 	return srv.driver.Shutdown(ctx)
 }
 

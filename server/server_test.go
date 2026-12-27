@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"gocloud.dev/server/requestlog"
 )
@@ -97,6 +98,54 @@ func TestListenAndServeTLSDefaultDriver(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkServerClosed checks that ListenAndServe, whose result is sent to errc,
+// returns http.ErrServerClosed.
+func checkServerClosed(t *testing.T, errc <-chan error) {
+	t.Helper()
+
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			t.Errorf("got error %v, want %v", err, http.ErrServerClosed)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the server is still running after Shutdown")
+	}
+}
+
+func TestShutdownBeforeListenAndServe(t *testing.T) {
+	tests := []struct {
+		name string
+		opts *Options
+	}{
+		{name: "nil Options", opts: nil},
+		{name: "no Driver", opts: &Options{}},
+		{name: "explicit DefaultDriver", opts: &Options{Driver: NewDefaultDriver()}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(http.NotFoundHandler(), tc.opts)
+			if err := s.Shutdown(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			errc := make(chan error, 1)
+			go func() { errc <- s.ListenAndServe("127.0.0.1:0") }()
+			checkServerClosed(t, errc)
+		})
+	}
+}
+
+// Run this with -race.
+func TestShutdownDuringListenAndServe(t *testing.T) {
+	s := New(http.NotFoundHandler(), nil)
+	errc := make(chan error, 1)
+	go func() { errc <- s.ListenAndServe("127.0.0.1:0") }()
+	if err := s.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	checkServerClosed(t, errc)
 }
 
 func TestMiddleware(t *testing.T) {
