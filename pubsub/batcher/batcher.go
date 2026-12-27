@@ -221,6 +221,10 @@ func (b *Batcher) handleBatch(batch []waiter) {
 // It returns nil if there's no batch ready for processing.
 // b.mu must be held.
 func (b *Batcher) nextBatch() []waiter {
+	if len(b.pending) == 0 {
+		return nil
+	}
+
 	// If we're not shutting down, respect minimums.  If we're shutting down
 	// though, we ignore minimums to make sure everything is flushed.
 	if !b.shutdown && len(b.pending) < b.opts.MinBatchSize {

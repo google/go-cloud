@@ -270,6 +270,27 @@ func TestShutdown(t *testing.T) {
 	}
 }
 
+// TestShutdownWithActiveHandler ensures that Shutdown() returns when it is called
+// while the last batch is still being handled and there is a byte limit.
+func TestShutdownWithActiveHandler(t *testing.T) {
+	b := batcher.New(reflect.TypeFor[*sizableItem](), &batcher.Options{MaxBatchByteSize: 10}, func(any) error {
+		time.Sleep(100 * time.Millisecond) // we want the handler to be active on Shutdown
+		return nil
+	})
+	b.AddNoWait(&sizableItem{1})
+
+	done := make(chan struct{})
+	go func() {
+		b.Shutdown()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Shutdown didn't return")
+	}
+}
+
 // TestMinBatchSizeFlushesOnShutdown ensures that Shutdown() flushes batches, even if
 // the pending count is less than the minimum batch size.
 func TestMinBatchSizeFlushesOnShutdown(t *testing.T) {
