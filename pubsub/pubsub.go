@@ -543,7 +543,9 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 		// The lock is always held here, at the top of the loop.
 		if s.err != nil {
 			// The Subscription is in a permanent error state. Return the error.
-			s.unreportedAckErr = nil
+			if !errors.Is(s.err, errSubscriptionShutdown) {
+				s.unreportedAckErr = nil
+			}
 			return nil, s.err // s.err wrapped when set
 		}
 
@@ -619,7 +621,7 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 						// err can receive message only after batch group completes
 						// Non-retryable error from ReceiveBatch -> permanent error
 						s.mu.Lock()
-						s.err = msgsOrError.err
+						s.setPermanentError(msgsOrError.err)
 						s.mu.Unlock()
 					}
 				}
@@ -694,6 +696,17 @@ func (s *Subscription) Receive(ctx context.Context) (_ *Message, err error) {
 			s.mu.Lock()
 			return nil, ctx.Err()
 		}
+	}
+}
+
+// setPermanentError sets the error that Receive returns from now on. It does
+// nothing after Shutdown, which cancels ReceiveBatch calls in flight; their
+// errors must not replace errSubscriptionShutdown.
+//
+// s.mu must be held.
+func (s *Subscription) setPermanentError(err error) {
+	if !errors.Is(s.err, errSubscriptionShutdown) {
+		s.err = err
 	}
 }
 
@@ -875,7 +888,7 @@ func newAckBatcher(ctx context.Context, s *Subscription, ds driver.Subscription,
 		if err != nil {
 			err = wrapError(s.driver, err)
 			s.mu.Lock()
-			s.err = err
+			s.setPermanentError(err)
 			s.unreportedAckErr = err
 			s.mu.Unlock()
 		}
