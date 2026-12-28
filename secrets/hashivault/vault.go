@@ -223,7 +223,7 @@ func (k *keeper) Decrypt(ctx context.Context, ciphertext []byte, opts *driver.De
 			return nil, err
 		}
 	}
-	out, err := k.client.Logical().Write(p, data)
+	out, err := k.client.Logical().WriteWithContext(ctx, p, data)
 	if err != nil {
 		return nil, err
 	}
@@ -255,7 +255,7 @@ func (k *keeper) Encrypt(ctx context.Context, plaintext []byte, opts *driver.Enc
 			return nil, err
 		}
 	}
-	secret, err := k.client.Logical().Write(p, data)
+	secret, err := k.client.Logical().WriteWithContext(ctx, p, data)
 	if err != nil {
 		return nil, err
 	}

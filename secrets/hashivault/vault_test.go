@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -406,6 +407,44 @@ func TestURLOpenerEngineIsPerURL(t *testing.T) {
 		if gotPath != test.wantPath {
 			t.Errorf("%s: request path = %q, want %q", test.url, gotPath, test.wantPath)
 		}
+	}
+}
+
+// Encrypt and Decrypt must return when their context is canceled, even if Vault
+// hasn't answered yet.
+func TestContextCanceledWhileWaiting(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		f    func(context.Context, *secrets.Keeper) ([]byte, error)
+	}{
+		{"Encrypt", func(ctx context.Context, k *secrets.Keeper) ([]byte, error) {
+			return k.Encrypt(ctx, []byte("hello"))
+		}},
+		{"Decrypt", func(ctx context.Context, k *secrets.Keeper) ([]byte, error) {
+			return k.Decrypt(ctx, []byte("vault:v1:abc"))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				cancel()
+				// Never answer; wait for the client to hang up.
+				<-r.Context().Done()
+			}))
+			defer srv.Close()
+
+			client, err := api.NewClient(&api.Config{Address: srv.URL, Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			keeper := OpenKeeper(client, "mykey", nil)
+			defer func() { _ = keeper.Close() }()
+			if _, err := test.f(ctx, keeper); !errors.Is(err, context.Canceled) {
+				t.Errorf("got error %v, want %v", err, context.Canceled)
+			}
+		})
 	}
 }
 
