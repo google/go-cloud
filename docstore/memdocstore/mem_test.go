@@ -703,6 +703,113 @@ func TestRevisionsAfterLoad(t *testing.T) {
 	}
 }
 
+type (
+	stringKey string
+	textKey   int
+)
+
+func (k textKey) MarshalText() ([]byte, error) { return fmt.Appendf(nil, "text%d", int(k)), nil }
+
+func TestKeyTypes(t *testing.T) {
+	// A document must be found by any key that is encoded to the same value,
+	// including the one that a query returns, also after a save and load.
+	ctx := context.Background()
+	for _, test := range []struct {
+		name     string
+		key      any
+		same     any // another key for the same document
+		inMap    any // the key when the document is read into a map
+		otherKey any // a key for a different document
+	}{
+		{"int", 7, uint8(7), int64(7), 8},
+		{"float32", float32(1.5), 1.5, 1.5, 2.5},
+		{"string", "k", stringKey("k"), "k", []byte("k")},
+		{"named string", stringKey("k"), "k", "k", "k2"},
+		{"text marshaler", textKey(1), "text1", "text1", textKey(2)},
+		{"bytes", []byte("k"), []byte("k"), []byte("k"), "k"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			opts := &Options{Filename: filepath.Join(t.TempDir(), "keys")}
+			coll, err := OpenCollection(drivertest.KeyField, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := coll.Create(ctx, docmap{drivertest.KeyField: test.key, "x": 1}); err != nil {
+				t.Fatal(err)
+			}
+			for _, when := range []string{"before", "after"} {
+				got := docmap{}
+				if err := coll.Query().Get(ctx).Next(ctx, got); err != nil {
+					t.Fatalf("%s loading: %v", when, err)
+				}
+				if diff := cmp.Diff(got[drivertest.KeyField], test.inMap); diff != "" {
+					t.Errorf("%s loading: got, want: %s", when, diff)
+				}
+				for _, key := range []any{test.key, test.same, test.inMap} {
+					if err := coll.Get(ctx, docmap{drivertest.KeyField: key}); err != nil {
+						t.Errorf("%s loading: Get with key %v of type %[2]T: %v", when, key, err)
+					}
+				}
+				err := coll.Get(ctx, docmap{drivertest.KeyField: test.otherKey})
+				if c := gcerrors.Code(err); c != gcerrors.NotFound {
+					t.Errorf("%s loading: Get with a different key: got %v, want NotFound", when, err)
+				}
+				if err := coll.Close(); err != nil {
+					t.Fatal(err)
+				}
+				if coll, err = OpenCollection(drivertest.KeyField, opts); err != nil {
+					t.Fatal(err)
+				}
+			}
+			closeWithErrorCheck(t, coll)
+		})
+	}
+}
+
+func TestLoadKeysOfOlderVersions(t *testing.T) {
+	// Older versions saved the keys as the caller passed them.
+	ctx := context.Background()
+	opts := &Options{Filename: filepath.Join(t.TempDir(), "oldKeys")}
+	rev := docstore.DefaultRevisionField
+	if err := saveDocs(opts.Filename, mapOfDocs{
+		1:        {drivertest.KeyField: int64(1), "x": "only", rev: int64(1)},
+		2:        {drivertest.KeyField: int64(2), "x": "old", rev: int64(2)},
+		int64(2): {drivertest.KeyField: int64(2), "x": "new", rev: int64(3)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	coll, err := OpenCollection(drivertest.KeyField, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+	for key, want := range map[int]string{1: "only", 2: "new"} {
+		got := docmap{drivertest.KeyField: key}
+		if err := coll.Get(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if got["x"] != want {
+			t.Errorf("key %d: got %v, want %q", key, got["x"], want)
+		}
+	}
+}
+
+func TestInvalidKeys(t *testing.T) {
+	ctx := context.Background()
+	coll, err := OpenCollection(drivertest.KeyField, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+	s := "k"
+	for _, key := range []any{[]string{"k"}, map[string]any{"k": 1}, &s} {
+		err := coll.Put(ctx, docmap{drivertest.KeyField: key})
+		if c := gcerrors.Code(err); c != gcerrors.InvalidArgument {
+			t.Errorf("key %v of type %[1]T: got %v, want InvalidArgument", key, err)
+		}
+	}
+}
+
 func TestStoredDocsDoNotAliasUserValues(t *testing.T) {
 	// The collection keeps its own copy of each document: changing a value
 	// after Put, or changing a value returned by Get, must not change what
