@@ -624,6 +624,52 @@ func TestSaveAndLoad(t *testing.T) {
 	}
 }
 
+func TestFailedSaveKeepsFile(t *testing.T) {
+	// gob can't encode a key of a type that isn't registered.
+	type unregistered struct{ A, B string }
+
+	ctx := context.Background()
+	opts := &Options{Filename: filepath.Join(t.TempDir(), "failedSave")}
+	keyFunc := func(doc docstore.Document) any {
+		m := doc.(docmap)
+		if m["b"] == nil {
+			return m["a"]
+		}
+		return unregistered{m["a"].(string), m["b"].(string)}
+	}
+	open := func() *docstore.Collection {
+		t.Helper()
+		coll, err := OpenCollectionWithKeyFunc(keyFunc, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return coll
+	}
+
+	coll := open()
+	if err := coll.Put(ctx, docmap{"a": "saved"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coll.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	coll = open()
+	if err := coll.Put(ctx, docmap{"a": "x", "b": "y"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := coll.Close(); err == nil {
+		t.Fatal("got nil, want an error from Close")
+	}
+
+	// The document from the first save must still be there.
+	coll = open()
+	defer closeWithErrorCheck(t, coll)
+	if err := coll.Get(ctx, docmap{"a": "saved"}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestSaveAndLoadAllTypes(t *testing.T) {
 	// Every value that a document can hold must survive a save and load.
 	ctx := context.Background()

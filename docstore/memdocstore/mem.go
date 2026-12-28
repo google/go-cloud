@@ -734,13 +734,11 @@ func saveDocs(filename string, m mapOfDocs) error {
 	if filename == "" {
 		return nil
 	}
-	f, err := os.Create(filename)
-	if err != nil {
-		return err
-	}
-	if err := gob.NewEncoder(f).Encode(m); err != nil {
-		_ = f.Close()
+	// Encode before opening the file, which truncates it. If a document can't be
+	// encoded, the file keeps the documents from the last save.
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(m); err != nil {
 		return fmt.Errorf("failed to encode to %q: %w", filename, err)
 	}
-	return f.Close()
+	return os.WriteFile(filename, buf.Bytes(), 0o666)
 }
