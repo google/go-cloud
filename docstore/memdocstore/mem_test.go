@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -544,6 +545,45 @@ func TestSortDocs(t *testing.T) {
 		sortDocs(got, test.field, test.ascending)
 		if diff := cmp.Diff(got, test.want); diff != "" {
 			t.Errorf("%q, asc=%t:\n%s", test.field, test.ascending, diff)
+		}
+	}
+}
+
+func TestSortDocsMixedValues(t *testing.T) {
+	// Documents that can't be compared with the others must not change the order
+	// of the rest, whatever order the documents start in.
+	now := time.Now()
+	docs := []storedDoc{
+		{"x": int64(1)},
+		{"x": 2.5},
+		{"x": int64(3)},
+		{"x": "a"},
+		{"x": "b"},
+		{"x": now},
+		{"x": now.Add(time.Second)},
+		{"x": nil},
+		{"x": math.NaN()},
+		{"x": true},
+		{"y": int64(1)}, // missing "x"
+	}
+	const nSorted = 7 // the rest are in no particular order
+	want := map[bool][]any{
+		true:  {int64(1), 2.5, int64(3), "a", "b", now, now.Add(time.Second)},
+		false: {int64(3), 2.5, int64(1), "b", "a", now.Add(time.Second), now},
+	}
+	rnd := rand.New(rand.NewSource(1))
+	for range 100 {
+		rnd.Shuffle(len(docs), func(i, j int) { docs[i], docs[j] = docs[j], docs[i] })
+		for asc, want := range want {
+			got := slices.Clone(docs)
+			sortDocs(got, "x", asc)
+			var gotValues []any
+			for _, doc := range got[:nSorted] {
+				gotValues = append(gotValues, doc["x"])
+			}
+			if diff := cmp.Diff(gotValues, want); diff != "" {
+				t.Fatalf("asc=%t:\n%s", asc, diff)
+			}
 		}
 	}
 }
