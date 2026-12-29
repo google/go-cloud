@@ -531,9 +531,7 @@ func decode(msg *nats.Msg) (*driver.Message, error) {
 		return nil, nats.ErrInvalidMsg
 	}
 	var dm driver.Message
-	if err := decodeMessage(msg.Data, &dm); err != nil {
-		return nil, err
-	}
+	decodeMessage(msg.Data, &dm)
 	dm.AckID = -1 // Not applicable to NATS
 	dm.AsFunc = messageAsFunc(msg)
 	return &dm, nil
@@ -622,16 +620,19 @@ func encodeMessage(dm *driver.Message) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-func decodeMessage(data []byte, dm *driver.Message) error {
+func decodeMessage(data []byte, dm *driver.Message) {
 	buf := bytes.NewBuffer(data)
 	dec := gob.NewDecoder(buf)
-	if err := dec.Decode(&dm.Metadata); err != nil {
+	err := dec.Decode(&dm.Metadata)
+	if err == nil {
+		err = dec.Decode(&dm.Body)
+	}
+	if err != nil {
 		// This may indicate a normal NATS message, so just treat as the body.
+		// An error would end the subscription.
 		dm.Metadata = nil
 		dm.Body = data
-		return nil
 	}
-	return dec.Decode(&dm.Body)
 }
 
 func queryUseV2(q url.Values) (bool, error) {
@@ -676,6 +677,16 @@ func encodeMessageV2(dm *driver.Message, sub string) *nats.Msg {
 	}
 }
 
+// unescapeHeader reverses url.QueryEscape. Other NATS clients may send headers
+// that aren't escaped, so it returns s as is if it can't be unescaped; an error
+// would end the subscription.
+func unescapeHeader(s string) string {
+	if u, err := url.QueryUnescape(s); err == nil {
+		return u
+	}
+	return s
+}
+
 func decodeMessageV2(msg *nats.Msg) (*driver.Message, error) {
 	if msg == nil {
 		return nil, nats.ErrInvalidMsg
@@ -693,15 +704,7 @@ func decodeMessageV2(msg *nats.Msg) (*driver.Message, error) {
 			if len(v) > 0 {
 				sv = v[0]
 			}
-			kb, err := url.QueryUnescape(k)
-			if err != nil {
-				return nil, err
-			}
-			vb, err := url.QueryUnescape(sv)
-			if err != nil {
-				return nil, err
-			}
-			dm.Metadata[kb] = vb
+			dm.Metadata[unescapeHeader(k)] = unescapeHeader(sv)
 		}
 	}
 	return &dm, nil
