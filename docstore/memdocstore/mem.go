@@ -374,6 +374,11 @@ func (c *collection) runAtomicWrites(ctx context.Context, actions []*driver.Acti
 			return
 		}
 	}
+
+	// Every write succeeded, so the new revisions are final.
+	for _, a := range actions {
+		errs[a.Index] = c.setRevision(a)
+	}
 }
 
 // runAction executes a single action.
@@ -413,7 +418,19 @@ func (c *collection) runAction(ctx context.Context, a *driver.Action) error {
 		return decodeDoc(current, a.Doc, a.FieldPaths)
 	}
 
-	return c.executeAction(a, current, exists)
+	if err := c.executeAction(a, current, exists); err != nil {
+		return err
+	}
+	return c.setRevision(a)
+}
+
+// setRevision sets the revision field of a's document, if it has one, to the
+// revision that a stored. Must be called with the lock held.
+func (c *collection) setRevision(a *driver.Action) error {
+	if a.Kind == driver.Delete || !a.Doc.HasField(c.opts.RevisionField) {
+		return nil
+	}
+	return a.Doc.SetField(c.opts.RevisionField, c.docs[a.Key][c.opts.RevisionField])
 }
 
 // executeAction executes a single action. Must be called with the lock held.
@@ -442,9 +459,6 @@ func (c *collection) executeAction(a *driver.Action, current storedDoc, exists b
 		}
 		if a.Doc.HasField(c.opts.RevisionField) {
 			c.changeRevision(doc)
-			if err := a.Doc.SetField(c.opts.RevisionField, doc[c.opts.RevisionField]); err != nil {
-				return err
-			}
 		}
 		c.docs[a.Key] = doc
 
@@ -457,9 +471,6 @@ func (c *collection) executeAction(a *driver.Action, current storedDoc, exists b
 		}
 		if a.Doc.HasField(c.opts.RevisionField) {
 			c.changeRevision(current)
-			if err := a.Doc.SetField(c.opts.RevisionField, current[c.opts.RevisionField]); err != nil {
-				return err
-			}
 		}
 
 	default:
