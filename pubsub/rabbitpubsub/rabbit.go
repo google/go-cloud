@@ -245,7 +245,7 @@ func (t *topic) establishChannel(ctx context.Context) error {
 		var err error
 		ch, err = t.conn.Channel()
 		return err
-	})
+	}, func() { _ = ch.Close() })
 	if err != nil {
 		return err
 	}
@@ -262,11 +262,18 @@ func (t *topic) establishChannel(ctx context.Context) error {
 
 // Run f while checking to see if ctx is done.
 // Return the error from f if it completes, or ctx.Err() if ctx is done.
-func runWithContext(ctx context.Context, f func() error) error {
+// In the second case f keeps running in the background, and cleanup is called if it
+// succeeds.
+func runWithContext(ctx context.Context, f func() error, cleanup func()) error {
 	c := make(chan error, 1) // buffer so the goroutine can finish even if ctx is done
 	go func() { c <- f() }()
 	select {
 	case <-ctx.Done():
+		go func() {
+			if err := <-c; err == nil {
+				cleanup()
+			}
+		}()
 		return ctx.Err()
 	case err := <-c:
 		return err
@@ -628,6 +635,7 @@ func (s *subscription) establishChannel(ctx context.Context) error {
 		}
 	}
 	var ch amqpChannel
+	var delc <-chan amqp.Delivery
 	err := runWithContext(ctx, func() error {
 		// Create a new channel.
 		var err error
@@ -641,14 +649,15 @@ func (s *subscription) establishChannel(ctx context.Context) error {
 			return err
 		}
 		// Subscribe to messages from the queue.
-		s.delc, err = ch.Consume(s.queue, s.consumer)
+		delc, err = ch.Consume(s.queue, s.consumer)
 		return err
-	})
+	}, func() { _ = ch.Close() })
 	if err != nil {
 		return err
 	}
 
 	s.ch = ch
+	s.delc = delc
 	s.closec = ch.NotifyClose(make(chan *amqp.Error, 1)) // closec will get at most one element
 
 	return nil
@@ -683,9 +692,9 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 	for {
 		select {
 		case <-ctx.Done():
-			// Cancel the Consume.
+			// Cancel the Consume, but keep the channel until Close: a message can
+			// only be acked or nacked on the channel that delivered it.
 			_ = s.ch.Cancel(s.consumer) // ignore the error
-			s.ch = nil
 			return nil, ctx.Err()
 
 		case d, ok := <-s.delc:
@@ -830,4 +839,15 @@ func (*subscription) ErrorAs(err error, i any) bool {
 }
 
 // Close implements driver.Subscription.Close.
-func (*subscription) Close() error { return nil }
+// It closes the AMQP channel. That stops the consumer, and RabbitMQ requeues the
+// messages that were delivered on the channel but not acked.
+func (s *subscription) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.ch != nil {
+		_ = s.ch.Close() // on error, the channel or its connection is already closed
+		s.ch = nil
+	}
+	return nil
+}
