@@ -20,6 +20,7 @@ package driver
 import (
 	"encoding"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 
@@ -443,10 +444,10 @@ func decode(v reflect.Value, d Decoder) error {
 			if !ok {
 				return decodingError(v, d)
 			}
-			i = int64(f)
-			if float64(i) != f {
+			if f < -1<<63 || f >= 1<<63 || math.Trunc(f) != f {
 				return gcerr.Newf(gcerr.InvalidArgument, nil, "float %f does not fit into %s", f, v.Type())
 			}
+			i = int64(f)
 		}
 		if v.OverflowInt(i) {
 			return overflowError(i, v.Type())
@@ -462,10 +463,10 @@ func decode(v reflect.Value, d Decoder) error {
 			if !ok {
 				return decodingError(v, d)
 			}
-			u = uint64(f)
-			if float64(u) != f {
+			if f < 0 || f >= 1<<64 || math.Trunc(f) != f {
 				return gcerr.Newf(gcerr.InvalidArgument, nil, "float %f does not fit into %s", f, v.Type())
 			}
+			u = uint64(f)
 		}
 		if v.OverflowUint(u) {
 			return overflowError(u, v.Type())
