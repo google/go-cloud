@@ -17,6 +17,7 @@ package natspubsub
 import (
 	"bytes"
 	"context"
+	"encoding/gob"
 	"fmt"
 	"testing"
 
@@ -320,6 +321,86 @@ func TestInteropWithDirectNATSV2(t *testing.T) {
 	}
 }
 
+// A message from another NATS client that can't be decoded is delivered as is,
+// and the subscription keeps working.
+func TestInteropUndecodable(t *testing.T) {
+	ctx := context.Background()
+	const topic = "foo"
+
+	// A V1 message starts like this, but has a body after the metadata.
+	var gobMap bytes.Buffer
+	if err := gob.NewEncoder(&gobMap).Encode(map[string]string{"a": "1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name         string
+		newHarness   drivertest.HarnessMaker
+		open         func(*nats.Conn, string, *SubscriptionOptions) (*pubsub.Subscription, error)
+		msg          *nats.Msg
+		wantMetadata map[string]string
+	}{
+		{
+			name:       "V1",
+			newHarness: newHarness,
+			open:       OpenSubscription,
+			msg:        &nats.Msg{Subject: topic, Data: gobMap.Bytes()},
+		},
+		{
+			name:       "V2",
+			newHarness: newHarnessV2,
+			open:       OpenSubscriptionV2,
+			msg: &nats.Msg{
+				Subject: topic,
+				Data:    []byte("hello"),
+				Header:  nats.Header{"Discount": {"100%"}, "50%": {"half"}, "a%3Db": {"c+d"}},
+			},
+			wantMetadata: map[string]string{"Discount": "100%", "50%": "half", "a=b": "c d"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dh, err := test.newHarness(ctx, t)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dh.Close()
+			conn := dh.(*harness).nc
+
+			ps, err := test.open(conn, topic, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ps.Shutdown(ctx)
+			next := &nats.Msg{Subject: topic, Data: []byte("next")}
+			for _, m := range []*nats.Msg{test.msg, next} {
+				if err := conn.PublishMsg(m); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			got, err := ps.Receive(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Ack()
+			if !bytes.Equal(got.Body, test.msg.Data) {
+				t.Errorf("got body %q, want %q", got.Body, test.msg.Data)
+			}
+			if diff := cmp.Diff(got.Metadata, test.wantMetadata); diff != "" {
+				t.Errorf("metadata (-got +want):\n%s", diff)
+			}
+			got, err = ps.Receive(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got.Ack()
+			if !bytes.Equal(got.Body, next.Data) {
+				t.Errorf("got body %q, want %q", got.Body, next.Data)
+			}
+		})
+	}
+}
+
 func TestErrorCode(t *testing.T) {
 	ctx := context.Background()
 	dh, err := newHarness(ctx, t)
@@ -599,9 +680,7 @@ func TestCodec(t *testing.T) {
 				t.Fatal(err)
 			}
 			var got driver.Message
-			if err := decodeMessage(bytes, &got); err != nil {
-				t.Fatal(err)
-			}
+			decodeMessage(bytes, &got)
 			want := *dm
 			want.AckID = nil
 			want.AsFunc = nil
