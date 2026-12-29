@@ -717,7 +717,7 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 				// error.
 				return nil, errors.New("rabbitpubsub: delivery channel closed unexpectedly")
 			}
-			ms = append(ms, toDriverMessage(d, s.opts))
+			ms = append(ms, toDriverMessage(s.ch, d, s.opts))
 			if len(ms) >= maxMessages {
 				return ms, nil
 			}
@@ -731,8 +731,15 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 	}
 }
 
-// toDriverMessage converts an amqp.Delivery (a received message) to a driver.Message.
-func toDriverMessage(d amqp.Delivery, opts *SubscriptionOptions) *driver.Message {
+// ackID is the driver.AckID of a message. Delivery tags are only unique within the
+// AMQP channel that delivered the message.
+type ackID struct {
+	ch  amqpChannel
+	tag uint64
+}
+
+// toDriverMessage converts an amqp.Delivery (a message received on ch) to a driver.Message.
+func toDriverMessage(ch amqpChannel, d amqp.Delivery, opts *SubscriptionOptions) *driver.Message {
 	// Delivery.Headers is a map[string]any, so we have to
 	// convert each value to a string.
 	md := map[string]string{}
@@ -753,7 +760,7 @@ func toDriverMessage(d amqp.Delivery, opts *SubscriptionOptions) *driver.Message
 	return &driver.Message{
 		LoggableID: loggableID,
 		Body:       d.Body,
-		AckID:      d.DeliveryTag,
+		AckID:      ackID{ch, d.DeliveryTag},
 		Metadata:   md,
 		AsFunc: func(i any) bool {
 			p, ok := i.(*amqp.Delivery)
@@ -796,13 +803,18 @@ func (s *subscription) sendAcksOrNacks(ctx context.Context, ackIDs []driver.AckI
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// Use the channel that delivered the message. On any other channel, the same
+		// tag belongs to a different message.
+		id := id.(ackID)
 		var err error
 		if ack {
-			err = s.ch.Ack(id.(uint64))
+			err = id.ch.Ack(id.tag)
 		} else {
-			err = s.ch.Nack(id.(uint64))
+			err = id.ch.Nack(id.tag)
 		}
-		if err != nil {
+		// An error from an older channel means that it is closed. RabbitMQ has requeued
+		// its messages and will deliver them again, so there is nothing left to do.
+		if err != nil && id.ch == s.ch {
 			s.ch = nil // re-establish channel after an error
 			return err
 		}

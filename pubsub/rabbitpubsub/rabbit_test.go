@@ -215,22 +215,6 @@ func TestSubscriptionShutdown(t *testing.T) {
 	}
 	defer cleanup()
 
-	// receive waits up to 5 seconds for n messages.
-	receive := func(ds driver.Subscription, n int) (bodies []string, ackIDs []driver.AckID) {
-		t.Helper()
-		for start := time.Now(); len(bodies) < n && time.Since(start) < 5*time.Second; {
-			ms, err := ds.ReceiveBatch(ctx, n-len(bodies))
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, m := range ms {
-				bodies = append(bodies, string(m.Body))
-				ackIDs = append(ackIDs, m.AckID)
-			}
-		}
-		return bodies, ackIDs
-	}
-
 	msgs := []*driver.Message{{Body: []byte("a")}, {Body: []byte("b")}, {Body: []byte("c")}}
 	if err := dt.SendBatch(ctx, msgs); err != nil {
 		t.Fatal(err)
@@ -238,7 +222,7 @@ func TestSubscriptionShutdown(t *testing.T) {
 	queue := ds.(*subscription).queue
 	prefetchCount := 2 // "c" stays in the queue for now
 	ds1 := newSubscription(h.conn, queue, &SubscriptionOptions{PrefetchCount: &prefetchCount})
-	got, ackIDs := receive(ds1, 2)
+	got, ackIDs := receive(ctx, t, ds1, 2)
 	if want := []string{"a", "b"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
@@ -255,13 +239,69 @@ func TestSubscriptionShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, _ = receive(ds, 2)
+	got, _ = receive(ctx, t, ds, 2)
 	slices.Sort(got)
 	if want := []string{"b", "c"}; !slices.Equal(got, want) {
 		t.Errorf("after Close, got %q, want %q", got, want)
 	}
 	if ms, err := ds.ReceiveBatch(ctx, 1); err != nil || len(ms) != 0 {
 		t.Errorf("got %d more messages and error %v, want none", len(ms), err)
+	}
+}
+
+// Check that acks and nacks for messages from a closed channel don't affect messages
+// that were delivered on the next channel, where the same delivery tags are used again.
+func TestAckAfterChannelClosed(t *testing.T) {
+	ctx := context.Background()
+	h := &harness{conn: mustDialRabbit(t)}
+	defer h.Close()
+
+	dt, cleanup, err := h.CreateTopic(ctx, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	ds, cleanup, err := h.CreateSubscription(ctx, dt, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+
+	if err := dt.SendBatch(ctx, []*driver.Message{{Body: []byte("a")}, {Body: []byte("b")}}); err != nil {
+		t.Fatal(err)
+	}
+	ds1 := newSubscription(h.conn, ds.(*subscription).queue, nil)
+	got, oldIDs := receive(ctx, t, ds1, 2)
+	if want := []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if err := ds1.SendAcks(ctx, oldIDs[:1]); err != nil {
+		t.Fatal(err)
+	}
+
+	// RabbitMQ 4.2 and older do this if a message isn't acked within 30 minutes.
+	if err := ds1.ch.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := dt.SendBatch(ctx, []*driver.Message{{Body: []byte("c")}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = receive(ctx, t, ds1, 2)
+	if want := []string{"b", "c"}; !slices.Equal(got, want) {
+		t.Fatalf("on the new channel, got %q, want %q", got, want)
+	}
+
+	// On the new channel, this would ack "c".
+	if err := ds1.SendAcks(ctx, oldIDs[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := ds1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = receive(ctx, t, ds, 2)
+	slices.Sort(got)
+	if want := []string{"b", "c"}; !slices.Equal(got, want) {
+		t.Errorf("after a late ack for the old channel, got %q, want %q", got, want)
 	}
 }
 
@@ -345,6 +385,22 @@ func TestRunWithContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("cleanup was not called")
 	}
+}
+
+// receive waits up to 5 seconds for n messages.
+func receive(ctx context.Context, t *testing.T, ds driver.Subscription, n int) (bodies []string, ackIDs []driver.AckID) {
+	t.Helper()
+	for start := time.Now(); len(bodies) < n && time.Since(start) < 5*time.Second; {
+		ms, err := ds.ReceiveBatch(ctx, n-len(bodies))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range ms {
+			bodies = append(bodies, string(m.Body))
+			ackIDs = append(ackIDs, m.AckID)
+		}
+	}
+	return bodies, ackIDs
 }
 
 func declareExchange(conn amqpConnection, name string) error {
