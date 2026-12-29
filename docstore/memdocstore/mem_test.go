@@ -195,6 +195,49 @@ func TestAtomicWritesFailureLeavesNoWrites(t *testing.T) {
 	}
 }
 
+func TestAtomicWritesFailureKeepsRevisions(t *testing.T) {
+	// A failed atomic write must not change the revisions of the documents
+	// passed to it, or the next write of those documents fails.
+	ctx := context.Background()
+	dc, err := newCollection(drivertest.KeyField, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coll := docstore.NewCollection(dc)
+	defer closeWithErrorCheck(t, coll)
+
+	const rev = docstore.DefaultRevisionField
+	put := docmap{drivertest.KeyField: "a", rev: nil}
+	update := docmap{drivertest.KeyField: "b", rev: nil}
+	for _, doc := range []docmap{put, update, {drivertest.KeyField: "c"}} {
+		if err := coll.Put(ctx, doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	putRev, updateRev := put[rev], update[rev]
+
+	err = coll.Actions().AtomicWrites().
+		Put(put).
+		Update(update, docstore.Mods{"n": 1}).
+		Create(docmap{drivertest.KeyField: "c"}).
+		Do(ctx)
+	if err == nil {
+		t.Fatal("got nil, want error")
+	}
+	if got := put[rev]; got != putRev {
+		t.Errorf("Put: got revision %v, want %v", got, putRev)
+	}
+	if got := update[rev]; got != updateRev {
+		t.Errorf("Update: got revision %v, want %v", got, updateRev)
+	}
+	if err := coll.Put(ctx, put); err != nil {
+		t.Errorf("Put after the failed write: %v", err)
+	}
+	if err := coll.Update(ctx, update, docstore.Mods{"n": 1}); err != nil {
+		t.Errorf("Update after the failed write: %v", err)
+	}
+}
+
 func TestAtomicWritesKeylessCreate(t *testing.T) {
 	// A Create without a key belongs to its atomic group like any other
 	// write: it is rolled back when the group fails, and committed with the
