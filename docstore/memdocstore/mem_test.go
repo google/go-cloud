@@ -397,6 +397,7 @@ func TestQueryNested(t *testing.T) {
 		"mapOfLists":        docmap{"ids": []any{"1", "2", "3"}},
 		"deep":              []any{docmap{"nesting": []any{docmap{"of": docmap{"elements": "yes"}}}}},
 		"listOfLists":       []any{docmap{"items": []any{docmap{"price": 10}, docmap{"price": 20}}}},
+		"batches":           [][]int{{1, 3}},
 		dc.RevisionField():  nil,
 	}, {
 		drivertest.KeyField: "CheapItems",
@@ -462,6 +463,26 @@ func TestQueryNested(t *testing.T) {
 		}, {
 			name:  "items price equals 5 (no match)",
 			where: []any{"items.price", "=", 5},
+		}, {
+			name:     "items price less than 10 with an equal price first",
+			where:    []any{"items.price", "<", 10},
+			wantKeys: []string{"CheapItems"},
+		}, {
+			name:     "items price greater than 50 with an equal price first",
+			where:    []any{"items.price", ">", 50},
+			wantKeys: []string{"ExpensiveItems"},
+		}, {
+			name:     "list of lists price less than 20 with an equal price last",
+			where:    []any{"listOfLists.items.price", "<", 20},
+			wantKeys: []string{"TestQueryNested"},
+		}, {
+			name:     "match a later element of a nested slice",
+			where:    []any{"batches", ">", 2},
+			wantKeys: []string{"TestQueryNested"},
+		}, {
+			name:     "items price not-in excludes a match in any position",
+			where:    []any{"items.price", "not-in", []int{5, 1}},
+			wantKeys: []string{"ExpensiveItems"},
 		}, {
 			name:     "items price greater than or equal to 1",
 			where:    []any{"items.price", ">=", 1},

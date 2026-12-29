@@ -605,8 +605,7 @@ func getAtFieldPath(m map[string]any, fp []string, nested bool) (result any, err
 			var result []any
 			for _, e := range m {
 				next := get(e, name)
-				// If we have slices within slices the compare function does not see the nested slices.
-				// Changing the compare function to be recursive would be more effort than flattening the slices here.
+				// Flatten values collected from nested slices along the field path.
 				sliced, ok := next.([]any)
 				if ok {
 					result = append(result, sliced...)

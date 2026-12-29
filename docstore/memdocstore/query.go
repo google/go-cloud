@@ -130,40 +130,22 @@ func applyComparison(op string, c int) bool {
 func compare(x1, x2 any, op string) (int, bool) {
 	v1 := reflect.ValueOf(x1)
 	v2 := reflect.ValueOf(x2)
-	// For in/not-in queries. Otherwise this should only be reached with AllowNestedSliceQueries set.
-	// Return 0 if x1 is in slice x2, -1 if not.
+	// For "in" and "not-in", check membership before applying the operator.
 	if v2.Kind() == reflect.Slice {
 		for i := range v2.Len() {
-			if c, ok := compare(x1, v2.Index(i).Interface(), op); ok {
-				if c == 0 {
-					return 0, true
-				}
-				if op != "in" && op != "not-in" {
-					return c, true
-				}
+			if c, ok := compare(x1, v2.Index(i).Interface(), driver.EqualOp); ok && c == 0 {
+				return 0, true
 			}
 		}
 		return -1, true
 	}
-	// See Options.AllowNestedSliceQueries
-	// When querying for x2 in the document and x1 is a list of values we only need one value to match
-	// the comparison value depends on the operator.
+	// With AllowNestedSliceQueries, any element can satisfy the filter.
+	// An equal element does not decide a strict inequality.
 	if v1.Kind() == reflect.Slice {
-		v2Greater := false
-		v2Less := false
 		for i := range v1.Len() {
-			if c, ok := compare(x2, v1.Index(i).Interface(), op); ok {
-				if c == 0 {
-					return 0, true
-				}
-				v2Greater = v2Greater || c > 0
-				v2Less = v2Less || c < 0
+			if c, ok := compare(v1.Index(i).Interface(), x2, op); ok && applyComparison(op, c) {
+				return c, true
 			}
-		}
-		if op[0] == '>' && v2Less {
-			return 1, true
-		} else if op[0] == '<' && v2Greater {
-			return -1, true
 		}
 		return 0, false
 	}
