@@ -108,7 +108,11 @@ func TestEmptyValueAfterError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer w.Close()
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
 
 	state, _ := w.WatchVariable(ctx, nil)
 	if _, err := state.Value(); err == nil {

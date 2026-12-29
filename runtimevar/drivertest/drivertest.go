@@ -99,6 +99,12 @@ func RunConformanceTests(t *testing.T, newHarness HarnessMaker, asTests []AsTest
 	t.Run("TestNonExistentVariable", func(t *testing.T) {
 		testNonExistentVariable(t, newHarness)
 	})
+	t.Run("TestEmptyValueAfterError", func(t *testing.T) {
+		// TODO: Enable this test when we can add new recordings. Then remove
+		// TestEmptyValueAfterError in blobvar, gcpruntimeconfig, hashivault and httpvar.
+		t.Skip("requires new record/replay data")
+		testEmptyValueAfterError(t, newHarness)
+	})
 	t.Run("TestString", func(t *testing.T) {
 		testString(t, newHarness)
 	})
@@ -166,6 +172,56 @@ func testNonExistentVariable(t *testing.T, newHarness HarnessMaker) {
 		t.Errorf("got %v expected not-found error", got.Value)
 	} else if gcerrors.Code(err) != gcerrors.NotFound {
 		t.Error("got IsNotExist false, expected true")
+	}
+}
+
+func testEmptyValueAfterError(t *testing.T, newHarness HarnessMaker) {
+	t.Helper()
+
+	const name = "test-empty-after-error"
+	h, err := newHarness(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	if !h.Mutable() {
+		return
+	}
+	ctx := context.Background()
+	drv, err := h.MakeWatcher(ctx, name, runtimevar.StringDecoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := drv.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	// Creating an empty variable must be a change, even though the previous
+	// error state also had no bytes.
+	state, _ := drv.WatchVariable(ctx, nil)
+	if state == nil {
+		t.Fatal("got nil state, want a not-found error")
+	}
+	if got, err := state.Value(); err == nil {
+		t.Fatalf("got %v, want an error for a missing variable", got)
+	}
+	if err := h.CreateVariable(ctx, name, []byte{}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := h.DeleteVariable(ctx, name); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	state, _ = drv.WatchVariable(ctx, state)
+	if state == nil {
+		t.Fatal("got nil state, want a non-nil state with an empty value")
+	}
+	if got, err := state.Value(); err != nil || got != "" {
+		t.Errorf("got %v, %v, want an empty string", got, err)
 	}
 }
 
