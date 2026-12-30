@@ -60,6 +60,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -371,12 +372,19 @@ type subscription struct {
 	cancel        func()        // cancels the background consumer
 	closeErr      error         // fatal error detected by the background consumer
 	consumerGroup sarama.ConsumerGroup
+	resetOffsets  bool // the value of Config.Consumer.Group.ResetInvalidOffsets
 
 	mu             sync.Mutex
 	unacked        []*ackInfo
 	sess           sarama.ConsumerGroupSession // current session, if any, used for marking offset updates
 	expectedClaims int                         // # of expected claims for the current session, they should be added via ConsumeClaim
-	claims         []sarama.ConsumerGroupClaim // claims in the current session
+	claims         []*claim                    // claims in the current session
+}
+
+// claim is a claim in the current session.
+type claim struct {
+	sarama.ConsumerGroupClaim
+	closed chan struct{} // closed by removeClaim to make ConsumeClaim return
 }
 
 // ackInfo stores info about a message and whether it has been acked.
@@ -434,6 +442,7 @@ func openSubscription(brokers []string, config *sarama.Config, group string, top
 	ds := &subscription{
 		opts:          *opts,
 		consumerGroup: consumerGroup,
+		resetOffsets:  config == nil || config.Consumer.Group.ResetInvalidOffsets, // sarama's default is true
 		closeCh:       make(chan struct{}),
 		joinCh:        joinCh,
 		cancel:        cancel,
@@ -492,17 +501,39 @@ func (s *subscription) Cleanup(sarama.ConsumerGroupSession) error {
 
 // ConsumeClaim implements sarama.ConsumerGroupHandler.ConsumeClaim.
 // This is where messages are actually delivered, via a channel.
-func (s *subscription) ConsumeClaim(sess sarama.ConsumerGroupSession, claim sarama.ConsumerGroupClaim) error {
+func (s *subscription) ConsumeClaim(sess sarama.ConsumerGroupSession, cgc sarama.ConsumerGroupClaim) error {
+	c := &claim{ConsumerGroupClaim: cgc, closed: make(chan struct{})}
 	s.mu.Lock()
-	s.claims = append(s.claims, claim)
+	s.claims = append(s.claims, c)
 	// Once all of the expected claims have registered, close joinCh to (possibly) wake up OpenSubscription.
 	if s.joinCh != nil && len(s.claims) == s.expectedClaims {
 		close(s.joinCh)
 		s.joinCh = nil
 	}
 	s.mu.Unlock()
-	<-sess.Context().Done()
+	// The Messages channel can be closed before the session is done, for example
+	// if the next offset no longer exists because Kafka deleted old messages.
+	// We must return then, so that sarama starts a new session with a valid offset.
+	select {
+	case <-sess.Context().Done():
+	case <-c.closed:
+	}
 	return nil
+}
+
+// removeClaim removes c, whose Messages channel is closed, from the current
+// session's claims, and makes its ConsumeClaim call return.
+func (s *subscription) removeClaim(c *claim) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i := slices.Index(s.claims, c); i >= 0 {
+		s.claims = slices.Delete(s.claims, i, i+1)
+		// If sarama may not reset an invalid offset, new sessions would fail over
+		// and over, which stops the other claims too. Only give up on this one.
+		if s.resetOffsets {
+			close(c.closed)
+		}
+	}
 }
 
 // ReceiveBatch implements driver.Subscription.ReceiveBatch.
@@ -530,7 +561,9 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 		// build the cases dynamically. We need that because we need a case for
 		// each of the claims in s.claims.
 		s.mu.Lock()
-		cases := make([]reflect.SelectCase, 0, len(s.claims)+2)
+		claims := slices.Clone(s.claims)
+		s.mu.Unlock()
+		cases := make([]reflect.SelectCase, 0, len(claims)+2)
 		// Add a case for s.closeCh being closed, at index = 0.
 		cases = append(cases, reflect.SelectCase{
 			Dir:  reflect.SelectRecv,
@@ -542,13 +575,12 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 			Chan: reflect.ValueOf(maxWaitCtx.Done()),
 		})
 		// Add a case per claim, reading from the claim's Messages channel.
-		for _, claim := range s.claims {
+		for _, c := range claims {
 			cases = append(cases, reflect.SelectCase{
 				Dir:  reflect.SelectRecv,
-				Chan: reflect.ValueOf(claim.Messages()),
+				Chan: reflect.ValueOf(c.Messages()),
 			})
 		}
-		s.mu.Unlock()
 		i, v, ok := reflect.Select(cases)
 		if !ok {
 			// The i'th channel was closed.
@@ -560,8 +592,9 @@ func (s *subscription) ReceiveBatch(ctx context.Context, maxMessages int) ([]*dr
 				// Return an empty slice; the portable type will call us back.
 				return nil, ctx.Err()
 			}
-			// Otherwise, if one of the claim channels closed, we're probably ending
-			// a session. Just keep trying.
+			// Otherwise, one of the claim channels closed. We won't get any more
+			// messages from it, so stop using the claim and keep trying.
+			s.removeClaim(claims[i-2])
 			continue
 		}
 		msg := v.Interface().(*sarama.ConsumerMessage)
