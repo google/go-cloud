@@ -628,3 +628,156 @@ func TestOpenSubscriptionURLOffsets(t *testing.T) {
 	}
 	m.Ack()
 }
+
+// TestReceiveAfterMessagesDeleted verifies that a subscription continues with
+// the oldest available message if Kafka deletes the messages it would have
+// fetched next, as it does when their retention time is over.
+func TestReceiveAfterMessagesDeleted(t *testing.T) {
+	if !setup.HasDockerTestEnvironment() {
+		t.Skip("Skipping Kafka tests since the Kafka server is not available")
+	}
+	const nMessages = 50
+	uniqueID := rand.Int()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	topicName := fmt.Sprintf("%s-topic-%d", sanitize(t.Name()), uniqueID)
+	topicCleanup, err := createKafkaTopic(topicName, 1)
+	defer topicCleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	topic, err := OpenTopic(localBrokerAddrs, MinimalConfig(), topicName, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = topic.Shutdown(ctx) }()
+	for i := range nMessages {
+		if err := topic.Send(ctx, &pubsub.Message{Body: fmt.Append(nil, i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	config := MinimalConfig()
+	config.Consumer.Offsets.Initial = sarama.OffsetOldest
+	// Fetch one message at a time, so that most of them are still in Kafka when
+	// they are deleted.
+	config.Consumer.Fetch.Default = 1
+	config.ChannelBufferSize = 1
+	groupID := fmt.Sprintf("%s-sub-%d", sanitize(t.Name()), uniqueID)
+	sub, err := OpenSubscription(localBrokerAddrs, config, groupID, []string{topicName}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = sub.Shutdown(ctx) }()
+	m, err := sub.Receive(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Ack()
+
+	// Delete all messages except the last one.
+	admin, err := sarama.NewClusterAdmin(localBrokerAddrs, MinimalConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = admin.Close() }()
+	if err := admin.DeleteRecords(topicName, map[int32]int64{0: nMessages - 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	want := fmt.Sprint(nMessages - 1)
+	for got := ""; got != want; {
+		m, err := sub.Receive(ctx)
+		if err != nil {
+			t.Fatalf("didn't get the last message: %v", err)
+		}
+		got = string(m.Body)
+		m.Ack()
+	}
+}
+
+type fakeSession struct {
+	sarama.ConsumerGroupSession
+	ctx context.Context
+}
+
+func (s *fakeSession) Claims() map[string][]int32 { return map[string][]int32{"topic": {0, 1}} }
+func (s *fakeSession) Context() context.Context   { return s.ctx }
+
+type fakeClaim struct {
+	sarama.ConsumerGroupClaim
+	messages chan *sarama.ConsumerMessage
+}
+
+func (c *fakeClaim) Messages() <-chan *sarama.ConsumerMessage { return c.messages }
+
+// TestClosedClaim verifies that ConsumeClaim returns if sarama closes the
+// claim's Messages channel during a session, as sarama requires, and that
+// ReceiveBatch still gets messages from other claims.
+func TestClosedClaim(t *testing.T) {
+	for _, resetOffsets := range []bool{true, false} {
+		t.Run(fmt.Sprintf("ResetInvalidOffsets=%v", resetOffsets), func(t *testing.T) {
+			testClosedClaim(t, resetOffsets)
+		})
+	}
+}
+
+func testClosedClaim(t *testing.T, resetOffsets bool) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sess := &fakeSession{ctx: ctx}
+	sub := &subscription{closeCh: make(chan struct{}), resetOffsets: resetOffsets}
+	if err := sub.Setup(sess); err != nil {
+		t.Fatal(err)
+	}
+
+	var claims [2]*fakeClaim
+	var returned [2]chan error
+	for i := range claims {
+		claims[i] = &fakeClaim{messages: make(chan *sarama.ConsumerMessage, 1)}
+		returned[i] = make(chan error, 1)
+		go func() { returned[i] <- sub.ConsumeClaim(sess, claims[i]) }()
+	}
+	// Wait until ReceiveBatch uses both claims.
+	for i, c := range claims {
+		c.messages <- &sarama.ConsumerMessage{Partition: int32(i)}
+	}
+	for n := 0; n < len(claims); {
+		msgs, err := sub.ReceiveBatch(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += len(msgs)
+	}
+
+	close(claims[0].messages)
+	if msgs, err := sub.ReceiveBatch(ctx, 1); err != nil || len(msgs) != 0 {
+		t.Fatalf("got %d messages and error %v, want none", len(msgs), err)
+	}
+	if resetOffsets {
+		select {
+		case err := <-returned[0]:
+			if err != nil {
+				t.Error(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("ConsumeClaim didn't return after its Messages channel was closed")
+		}
+	}
+
+	claims[1].messages <- &sarama.ConsumerMessage{Partition: 1, Value: []byte("hello")}
+	msgs, err := sub.ReceiveBatch(ctx, 1)
+	if err != nil || len(msgs) != 1 || string(msgs[0].Body) != "hello" {
+		t.Errorf("got messages %v and error %v, want the message of the other claim", msgs, err)
+	}
+	// ConsumeClaim must not return for the other claim, nor, without
+	// ResetInvalidOffsets, for the closed one, because that ends the session.
+	select {
+	case <-returned[0]:
+		t.Error("ConsumeClaim returned for the closed claim")
+	case <-returned[1]:
+		t.Error("ConsumeClaim returned for a claim that is still open")
+	default:
+	}
+}
