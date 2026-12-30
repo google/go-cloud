@@ -44,6 +44,9 @@ func (c *collection) RunGetQuery(ctx context.Context, q *driver.Query) (driver.D
 		if c.opts.LowercaseFields {
 			f = strings.ToLower(f)
 		}
+		if c.idField != "" && f == c.idField {
+			f = mongoIDField
+		}
 		var dir int
 		if q.OrderAscending {
 			dir = 1
