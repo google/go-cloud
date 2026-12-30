@@ -18,6 +18,7 @@ import (
 	"encoding"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -321,6 +322,9 @@ func TestDecode(t *testing.T) {
 	}{
 		{new(any), nil, nil, true},
 		{new(int), int64(7), int(7), true},
+		{new(int64), float64(-1 << 63), int64(-1 << 63), true},
+		{new(int64), math.Nextafter(1<<63, 0), int64(1<<63 - 1024), true},
+		{new(uint64), math.Nextafter(1<<64, 0), uint64(1<<64 - 2048), true},
 		{new(uint8), uint64(250), uint8(250), true},
 		{new(bool), true, true, true},
 		{new(string), "x", "x", true},
@@ -506,6 +510,16 @@ func TestDecodeErrors(t *testing.T) {
 			"uint overflow",
 			new(uint8),
 			uint(257),
+		},
+		{
+			"float overflows int64",
+			new(int64),
+			float64(1 << 63),
+		},
+		{
+			"float overflows uint64",
+			new(uint64),
+			float64(1 << 64),
 		},
 		{
 			"non-integral float (int)",
