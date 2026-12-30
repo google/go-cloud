@@ -135,6 +135,12 @@ func (b *bucket) ErrorCode(err error) gcerrors.ErrorCode {
 // ListPaged implements driver.ListPaged.
 // The implementation largely mirrors the one in fileblob.
 func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driver.ListPage, error) {
+	if opts.BeforeList != nil {
+		if err := opts.BeforeList(func(any) bool { return false }); err != nil {
+			return nil, err
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
