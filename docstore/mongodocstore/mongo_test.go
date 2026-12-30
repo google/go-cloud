@@ -336,6 +336,52 @@ func TestLowercaseFields(t *testing.T) {
 	check(got9, *sdoc2)
 }
 
+func TestOrderByIDField(t *testing.T) {
+	// The ID field is stored as "_id", so sorting by it must use that name.
+	// BeforeQuery stops each query before it is sent, so no server is needed.
+	ctx := context.Background()
+	client, err := Dial(ctx, "mongodb://127.0.0.1:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Disconnect(ctx) }()
+	mcoll := client.Database(dbName).Collection("order-by-id")
+
+	for _, test := range []struct {
+		name    string
+		idField string
+		opts    *Options
+		orderBy string
+		want    string
+	}{
+		{"ID field", "ID", nil, "ID", mongoIDField},
+		{"lower-cased ID field", "ID", &Options{LowercaseFields: true}, "ID", mongoIDField},
+		{"default ID field", "", nil, mongoIDField, mongoIDField},
+		{"other field", "ID", nil, "Val", "Val"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			coll, err := OpenCollection(mcoll, test.idField, test.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = coll.Close() }()
+
+			var got interface{}
+			iter := coll.Query().OrderBy(test.orderBy, docstore.Descending).BeforeQuery(func(as func(interface{}) bool) error {
+				var o *options.FindOptions
+				if as(&o) {
+					got = o.Sort
+				}
+				return errors.New("don't send the query")
+			}).Get(ctx)
+			defer iter.Stop()
+			if diff := cmp.Diff(got, bson.D{{Key: test.want, Value: -1}}); diff != "" {
+				t.Errorf("Sort (-got, +want):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestComparableKey(t *testing.T) {
 	type myBytes []byte
 	for _, test := range []struct {
