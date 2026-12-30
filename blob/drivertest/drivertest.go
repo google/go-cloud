@@ -484,13 +484,21 @@ func testList(t *testing.T, newHarness HarnessMaker) {
 			var got []int
 			var nextPageToken []byte
 			for {
+				var calls int
 				page, err := drv.ListPaged(ctx, &driver.ListOptions{
+					BeforeList: func(as func(any) bool) error {
+						calls++
+						return nil
+					},
 					PageSize:  tc.pageSize,
 					Prefix:    tc.prefix,
 					PageToken: nextPageToken,
 				})
 				if err != nil {
 					t.Fatal(err)
+				}
+				if calls != 1 {
+					t.Errorf("BeforeList called %d times for page %d, want 1", calls, len(gotPages)+1)
 				}
 				gotThisPage := gotIndices(t, page.Objects)
 				got = append(got, gotThisPage...)
@@ -505,6 +513,15 @@ func testList(t *testing.T, newHarness HarnessMaker) {
 			}
 			if diff := cmp.Diff(got, tc.want); diff != "" {
 				t.Errorf("got\n%v\nwant\n%v\ndiff\n%s", got, tc.want, diff)
+			}
+
+			wantErr := errors.New("stop listing")
+			_, err := drv.ListPaged(ctx, &driver.ListOptions{
+				Prefix:     tc.prefix,
+				BeforeList: func(as func(any) bool) error { return wantErr },
+			})
+			if !errors.Is(err, wantErr) {
+				t.Errorf("ListPaged returned %v, want %v", err, wantErr)
 			}
 		})
 	}
