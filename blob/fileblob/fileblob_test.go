@@ -1110,3 +1110,79 @@ func TestListPrefixOfEscapedKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestSymlinkEscapingBucketRoot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	bucketDir := filepath.Join(dir, "bucket")
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(bucketDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(bucketDir, "linkdir")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(bucketDir, "linkfile")); err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(bucketDir, "realdir")
+	if err := os.MkdirAll(realDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "ok.txt"), []byte("ok"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Join(bucketDir, "insidelink")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBucket(bucketDir, &Options{NoTempDir: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	for _, key := range []string{"linkdir/secret.txt", "linkfile"} {
+		if _, err := b.ReadAll(ctx, key); err == nil {
+			t.Errorf("ReadAll(%q) succeeded, want error", key)
+		}
+		if _, err := b.Attributes(ctx, key); err == nil {
+			t.Errorf("Attributes(%q) succeeded, want error", key)
+		}
+	}
+	if err := b.WriteAll(ctx, "linkdir/new.txt", []byte("x"), nil); err == nil {
+		t.Error("WriteAll through linkdir succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); !os.IsNotExist(err) {
+		t.Error("outside file was created")
+	}
+	if err := b.Delete(ctx, "linkdir/secret.txt"); err == nil {
+		t.Error("Delete through linkdir succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "secret.txt")); err != nil {
+		t.Error("outside file was deleted")
+	}
+	got, err := b.ReadAll(ctx, "insidelink/ok.txt")
+	if err != nil || string(got) != "ok" {
+		t.Errorf("inside symlink read = %q, %v", got, err)
+	}
+	// Listing must not expose the outside file through the link.
+	iter := b.List(&blob.ListOptions{Prefix: "linkdir/"})
+	for {
+		obj, err := iter.Next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		t.Errorf("List exposed %q through escaping symlink", obj.Key)
+	}
+	if err := b.WriteAll(ctx, "a/b/c.txt", []byte("hi"), nil); err != nil {
+		t.Errorf("nested write: %v", err)
+	}
+}

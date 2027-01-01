@@ -17,6 +17,7 @@ package fileblob
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -39,14 +40,14 @@ type xattrs struct {
 
 // setAttrs creates a "path.attrs" file along with blob to store the attributes,
 // it uses JSON format.
-func setAttrs(path string, xa xattrs) error {
-	f, err := os.Create(path + attrsExt)
+func setAttrs(root *os.Root, path string, xa xattrs) error {
+	f, err := root.Create(path + attrsExt)
 	if err != nil {
 		return err
 	}
 	if err := json.NewEncoder(f).Encode(xa); err != nil {
 		_ = f.Close()
-		_ = os.Remove(f.Name())
+		_ = root.Remove(path + attrsExt)
 		return err
 	}
 	return f.Close()
@@ -55,8 +56,8 @@ func setAttrs(path string, xa xattrs) error {
 // getAttrs looks at the "path.attrs" file to retrieve the attributes and
 // decodes them into a xattrs struct. It doesn't return error when there is no
 // such .attrs file.
-func getAttrs(path string) (xattrs, error) {
-	f, err := os.Open(path + attrsExt)
+func getAttrs(root *os.Root, path string) (xattrs, error) {
+	f, err := root.Open(path + attrsExt)
 	if err != nil {
 		if os.IsNotExist(err) {
 			// Handle gracefully for non-existent .attr files.
@@ -72,4 +73,27 @@ func getAttrs(path string) (xattrs, error) {
 		return xattrs{}, err
 	}
 	return *xa, f.Close()
+}
+
+// readAttrsFile returns the raw contents of the "path.attrs" file.
+func readAttrsFile(root *os.Root, path string) ([]byte, error) {
+	f, err := root.Open(path + attrsExt)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+// writeAttrsFile replaces the raw contents of the "path.attrs" file.
+func writeAttrsFile(root *os.Root, path string, data []byte) error {
+	f, err := root.OpenFile(path+attrsExt, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
