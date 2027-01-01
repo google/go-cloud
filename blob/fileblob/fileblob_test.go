@@ -1138,7 +1138,13 @@ func TestSymlinkEscapingBucketRoot(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(realDir, "ok.txt"), []byte("ok"), 0o666); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(realDir, filepath.Join(bucketDir, "insidelink")); err != nil {
+	// A relative symlink that resolves inside the bucket keeps working.
+	if err := os.Symlink("realdir", filepath.Join(bucketDir, "insidelink")); err != nil {
+		t.Fatal(err)
+	}
+	// An absolute symlink is rejected by os.Root even when it points back
+	// inside the bucket; the package doc says so.
+	if err := os.Symlink(realDir, filepath.Join(bucketDir, "absinsidelink")); err != nil {
 		t.Fatal(err)
 	}
 	b, err := OpenBucket(bucketDir, &Options{NoTempDir: true})
@@ -1170,6 +1176,9 @@ func TestSymlinkEscapingBucketRoot(t *testing.T) {
 	if err != nil || string(got) != "ok" {
 		t.Errorf("inside symlink read = %q, %v", got, err)
 	}
+	if _, err := b.ReadAll(ctx, "absinsidelink/ok.txt"); err == nil {
+		t.Error("ReadAll through absolute inside symlink succeeded, want error")
+	}
 	// Listing must not expose the outside file through the link.
 	iter := b.List(&blob.ListOptions{Prefix: "linkdir/"})
 	for {
@@ -1184,5 +1193,50 @@ func TestSymlinkEscapingBucketRoot(t *testing.T) {
 	}
 	if err := b.WriteAll(ctx, "a/b/c.txt", []byte("hi"), nil); err != nil {
 		t.Errorf("nested write: %v", err)
+	}
+}
+
+// TestListSkipsInProgressTempFiles verifies that List does not return a
+// writer's temporary file while the write is in progress, since the temp
+// file now lives next to the final file inside the bucket.
+func TestListSkipsInProgressTempFiles(t *testing.T) {
+	ctx := context.Background()
+	b, err := OpenBucket(t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	if err := b.WriteAll(ctx, "keep.tmp", []byte("x"), nil); err != nil {
+		t.Fatal(err)
+	}
+	w, err := b.NewWriter(ctx, "real/b.txt", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte("partial")); err != nil {
+		t.Fatal(err)
+	}
+	listKeys := func() []string {
+		var keys []string
+		iter := b.List(nil)
+		for {
+			obj, err := iter.Next(ctx)
+			if err == io.EOF {
+				return keys
+			}
+			if err != nil {
+				t.Fatalf("List: %v", err)
+			}
+			keys = append(keys, obj.Key)
+		}
+	}
+	if got := listKeys(); !slices.Equal(got, []string{"keep.tmp"}) {
+		t.Errorf("List during write = %v, want [keep.tmp]", got)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := listKeys(); !slices.Equal(got, []string{"keep.tmp", "real/b.txt"}) {
+		t.Errorf("List after write = %v, want [keep.tmp real/b.txt]", got)
 	}
 }

@@ -16,9 +16,12 @@
 // Use OpenBucket to construct a *blob.Bucket.
 //
 // To avoid partial writes, fileblob writes to a temporary file next to the
-// final file and then renames it on Close. All filesystem operations go
-// through an os.Root for the bucket directory, so symlinks inside the bucket
-// cannot escape it. Temporary files may be stranded if the application is
+// final file and then renames it on Close; in-progress temporary files are
+// not returned by List. All filesystem operations go through an os.Root for
+// the bucket directory, so symlinks inside the bucket cannot escape it.
+// A symlink whose target is an absolute path is rejected even if it points
+// back inside the bucket; a relative symlink that resolves inside the bucket
+// keeps working. Temporary files may be stranded if the application is
 // killed before cleanup runs.
 //
 // By default fileblob stores blob metadata in "sidecar" files under the original
@@ -120,8 +123,8 @@ var (
 //     using strconv.ParseUint with base 0. A leading "0" or "0o" is interpreted as
 //     octal (e.g. "0777"), matching the conventional notation for file modes.
 //     Defaults to 0777.
-//   - no_tmp_dir: (any non-empty value) temporary files are created next to the final
-//     path instead of in os.TempDir.
+//   - no_tmp_dir: (any non-empty value) retained for compatibility and ignored;
+//     temporary files are always created next to the final path.
 //   - base_url: the base URL to use to construct signed URLs; see URLSignerHMAC
 //   - secret_key_path: path to read for the secret key used to construct signed URLs;
 //     see URLSignerHMAC
@@ -272,6 +275,9 @@ type Options struct {
 
 type bucket struct {
 	root *os.Root
+	// dir is the absolute path of the bucket directory, used to report
+	// full paths in errors.
+	dir  string
 	opts *Options
 }
 
@@ -309,7 +315,7 @@ func openBucket(dir string, opts *Options) (driver.Bucket, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &bucket{root: root, opts: opts}, nil
+	return &bucket{root: root, dir: absdir, opts: opts}, nil
 }
 
 // OpenBucket creates a *blob.Bucket backed by the filesystem and rooted at
@@ -382,7 +388,10 @@ func (b *bucket) ErrorCode(err error) gcerrors.ErrorCode {
 // operations on it go through b.root, which confines them to the bucket
 // directory even in the presence of symlinks.
 func (b *bucket) path(key string) (string, error) {
-	path := escapeKey(key)
+	// A leading separator is dropped, so a key that is an absolute path
+	// names the same file relative to the bucket root. This keeps a bucket
+	// opened at "/" usable with absolute-path keys.
+	path := strings.TrimLeft(escapeKey(key), string(os.PathSeparator))
 	if path == "" || path == "." || path == ".." ||
 		strings.HasPrefix(path, ".."+string(os.PathSeparator)) {
 		return "", fmt.Errorf("fileblob: key %q escapes bucket root", key)
@@ -402,6 +411,31 @@ func notExist(err error) error {
 	return err
 }
 
+// fullPathErr rewrites the root-relative paths in errors from os.Root
+// operations to full paths under the bucket directory, as callers saw
+// before the move to os.Root. Other errors are unchanged.
+func (b *bucket) fullPathErr(err error) error {
+	switch e := err.(type) {
+	case *os.PathError:
+		if filepath.IsAbs(e.Path) {
+			return err
+		}
+		cp := *e
+		cp.Path = filepath.Join(b.dir, e.Path)
+		return &cp
+	case *os.LinkError:
+		cp := *e
+		if !filepath.IsAbs(cp.Old) {
+			cp.Old = filepath.Join(b.dir, cp.Old)
+		}
+		if !filepath.IsAbs(cp.New) {
+			cp.New = filepath.Join(b.dir, cp.New)
+		}
+		return &cp
+	}
+	return err
+}
+
 // forKey returns the root-relative path, os.FileInfo, and attributes for key.
 func (b *bucket) forKey(key string) (string, os.FileInfo, *xattrs, error) {
 	path, err := b.path(key)
@@ -410,14 +444,14 @@ func (b *bucket) forKey(key string) (string, os.FileInfo, *xattrs, error) {
 	}
 	info, err := b.root.Stat(path)
 	if err != nil {
-		return "", nil, nil, notExist(err)
+		return "", nil, nil, b.fullPathErr(notExist(err))
 	}
 	if info.IsDir() {
 		return "", nil, nil, os.ErrNotExist
 	}
 	xa, err := getAttrs(b.root, path)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, nil, b.fullPathErr(err)
 	}
 	return path, info, &xa, nil
 }
@@ -428,6 +462,10 @@ func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driv
 		if err := opts.BeforeList(func(any) bool { return false }); err != nil {
 			return nil, err
 		}
+	}
+
+	if opts.Prefix == ".." || strings.HasPrefix(opts.Prefix, "../") {
+		return nil, fmt.Errorf("fileblob: prefix %q escapes bucket root", opts.Prefix)
 	}
 
 	var pageToken string
@@ -460,8 +498,9 @@ func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driv
 			// Couldn't read this file/directory for some reason; just skip it.
 			return nil
 		}
-		// Skip the self-generated attribute files.
-		if strings.HasSuffix(path, attrsExt) {
+		// Skip the self-generated attribute files and in-progress
+		// temporary files from writers.
+		if strings.HasSuffix(path, attrsExt) || isTempFile(path) {
 			return nil
 		}
 		// WalkDir returns the root directory; skip it.
@@ -569,7 +608,7 @@ func (b *bucket) ListPaged(ctx context.Context, opts *driver.ListOptions) (*driv
 	// Do a full recursive scan of the root directory, in key order.
 	err := walkDirInKeyOrder(b.root, filepath.ToSlash(root), visit)
 	if err != nil && err != io.EOF {
-		return nil, err
+		return nil, b.fullPathErr(err)
 	}
 	return &result, nil
 }
@@ -662,7 +701,7 @@ func (b *bucket) As(i any) bool {
 
 // As implements driver.ErrorAs.
 func (b *bucket) ErrorAs(err error, i any) bool {
-	if perr, ok := err.(*os.PathError); ok {
+	if perr, ok := b.fullPathErr(err).(*os.PathError); ok {
 		if p, ok := i.(**os.PathError); ok {
 			*p = perr
 			return true
@@ -708,7 +747,7 @@ func (b *bucket) NewRangeReader(ctx context.Context, key string, offset, length 
 	}
 	f, err := b.root.Open(path)
 	if err != nil {
-		return nil, err
+		return nil, b.fullPathErr(err)
 	}
 	if opts.BeforeRead != nil {
 		if err := opts.BeforeRead(func(i any) bool {
@@ -777,6 +816,31 @@ func (r *reader) As(i any) bool {
 	return true
 }
 
+// isTempFile reports whether path (slash-separated, root-relative) has the
+// name createTemp gives a writer's temporary file: the final name plus a
+// hex timestamp and a ".tmp" suffix.
+func isTempFile(path string) bool {
+	base := path[strings.LastIndex(path, "/")+1:]
+	rest, ok := strings.CutSuffix(base, ".tmp")
+	if !ok {
+		return false
+	}
+	i := strings.LastIndex(rest, ".")
+	if i < 0 {
+		return false
+	}
+	stamp := rest[i+1:]
+	if len(stamp) < 8 {
+		return false
+	}
+	for _, c := range stamp {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // createTemp creates a temporary file next to path, inside the bucket
 // root, and returns it along with its root-relative name. A custom
 // implementation is used rather than os.CreateTemp, which sets the
@@ -811,12 +875,12 @@ func (b *bucket) NewTypedWriter(ctx context.Context, key, contentType string, op
 	}
 	if dir := filepath.Dir(path); dir != "." {
 		if err := b.root.MkdirAll(dir, b.opts.DirFileMode); err != nil {
-			return nil, err
+			return nil, b.fullPathErr(err)
 		}
 	}
 	f, tempPath, err := createTemp(b.root, path)
 	if err != nil {
-		return nil, err
+		return nil, b.fullPathErr(err)
 	}
 	if opts.BeforeWrite != nil {
 		if err := opts.BeforeWrite(func(i any) bool {
@@ -931,7 +995,7 @@ func (w *writerWithSidecar) Close() error {
 	md5sum := w.md5hash.Sum(nil)
 	w.attrs.MD5 = md5sum
 	if err := setAttrs(w.b.root, w.path, w.attrs); err != nil {
-		return err
+		return w.b.fullPathErr(err)
 	}
 	// Rename the temp file to path.
 	if err := w.b.root.Rename(w.tempPath, w.path); err != nil {
@@ -940,7 +1004,7 @@ func (w *writerWithSidecar) Close() error {
 		if !json.Valid(oldAttrs) || writeAttrsFile(w.b.root, w.path, oldAttrs) != nil {
 			_ = w.b.root.Remove(w.path + attrsExt)
 		}
-		return err
+		return w.b.fullPathErr(err)
 	}
 	return nil
 }
@@ -990,7 +1054,7 @@ func (w *writer) Close() error {
 
 	// Rename the temp file to path.
 	if err := w.b.root.Rename(w.tempPath, w.path); err != nil {
-		return err
+		return w.b.fullPathErr(err)
 	}
 	return nil
 }
@@ -1005,7 +1069,7 @@ func (b *bucket) Copy(ctx context.Context, dstKey, srcKey string, opts *driver.C
 	}
 	f, err := b.root.Open(srcPath)
 	if err != nil {
-		return err
+		return b.fullPathErr(err)
 	}
 	defer func() {
 		if e := f.Close(); e != nil && err == nil {
@@ -1056,17 +1120,17 @@ func (b *bucket) Delete(ctx context.Context, key string, opts *driver.DeleteOpti
 	// A directory isn't a blob, but os.Remove removes it if it's empty.
 	info, err := b.root.Lstat(path)
 	if err != nil {
-		return notExist(err)
+		return b.fullPathErr(notExist(err))
 	}
 	if info.IsDir() {
 		return os.ErrNotExist
 	}
 	err = b.root.Remove(path)
 	if err != nil {
-		return err
+		return b.fullPathErr(err)
 	}
 	if err = b.root.Remove(path + attrsExt); err != nil && !os.IsNotExist(err) {
-		return err
+		return b.fullPathErr(err)
 	}
 	return nil
 }
