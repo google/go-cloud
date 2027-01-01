@@ -540,7 +540,7 @@ func TestOpenBucketFromURL(t *testing.T) {
 		// Another invalid dir_file_mode.
 		{"file://" + dirpath + "subdir?dir_file_mode=-1", "myfile.txt", true, false, ""},
 		// Valid dir_file_mode.
-		{"file://" + dirpath + "subdir3?dir_file_mode=666&create_dir=true", "filenotfound.txt", false, true, ""},
+		{"file://" + dirpath + "subdir3?dir_file_mode=0666&create_dir=true", "filenotfound.txt", false, true, ""},
 		// Invalid query parameter.
 		{"file://" + dirpath + "?param=value", "myfile.txt", true, false, ""},
 		// Unrecognized value for parameter "metadata".
@@ -1201,7 +1201,9 @@ func TestSymlinkEscapingBucketRoot(t *testing.T) {
 // file now lives next to the final file inside the bucket.
 func TestListSkipsInProgressTempFiles(t *testing.T) {
 	ctx := context.Background()
-	b, err := OpenBucket(t.TempDir(), nil)
+	// NoTempDir puts the in-progress temp file next to the final file,
+	// where List must skip it.
+	b, err := OpenBucket(t.TempDir(), &Options{NoTempDir: true})
 	if err != nil {
 		t.Fatal(err)
 	}

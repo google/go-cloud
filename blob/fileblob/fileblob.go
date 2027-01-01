@@ -15,14 +15,19 @@
 // Package fileblob provides a blob implementation that uses the filesystem.
 // Use OpenBucket to construct a *blob.Bucket.
 //
-// To avoid partial writes, fileblob writes to a temporary file next to the
-// final file and then renames it on Close; in-progress temporary files are
-// not returned by List. All filesystem operations go through an os.Root for
-// the bucket directory, so symlinks inside the bucket cannot escape it.
-// A symlink whose target is an absolute path is rejected even if it points
-// back inside the bucket; a relative symlink that resolves inside the bucket
-// keeps working. Temporary files may be stranded if the application is
-// killed before cleanup runs.
+// To avoid partial writes, fileblob writes to a temporary file and then renames
+// the temporary file to the final path on Close. By default, it creates these
+// temporary files in `os.TempDir`. If `os.TempDir` is on a different mount than
+// your base bucket path, the `os.Rename` will fail with `invalid cross-device link`.
+// To avoid this, either configure the temp dir to use by setting the environment
+// variable `TMPDIR`, or set `Options.NoTempDir` to `true` (fileblob will create
+// the temporary files next to the actual files instead of in a temporary directory;
+// in-progress temporary files are not returned by List).
+//
+// All operations on bucket paths go through an os.Root for the bucket
+// directory, so symlinks inside the bucket cannot escape it. A symlink whose
+// target is an absolute path is rejected even if it points back inside the
+// bucket; a relative symlink that resolves inside the bucket keeps working.
 //
 // By default fileblob stores blob metadata in "sidecar" files under the original
 // filename with an additional ".attrs" suffix.
@@ -123,8 +128,8 @@ var (
 //     using strconv.ParseUint with base 0. A leading "0" or "0o" is interpreted as
 //     octal (e.g. "0777"), matching the conventional notation for file modes.
 //     Defaults to 0777.
-//   - no_tmp_dir: (any non-empty value) retained for compatibility and ignored;
-//     temporary files are always created next to the final path.
+//   - no_tmp_dir: (any non-empty value) temporary files are created next to the final
+//     path instead of in os.TempDir.
 //   - base_url: the base URL to use to construct signed URLs; see URLSignerHMAC
 //   - secret_key_path: path to read for the secret key used to construct signed URLs;
 //     see URLSignerHMAC
@@ -262,9 +267,12 @@ type Options struct {
 	// Defaults to 0777.
 	DirFileMode os.FileMode
 
-	// Deprecated: temporary files are always created next to the actual
-	// files, inside the bucket root, so that they can be renamed into place
-	// through os.Root. This field is retained for compatibility and ignored.
+	// If true, don't use os.TempDir for temporary files, but instead place them
+	// next to the actual files. This may result in "stranded" temporary files
+	// (e.g., if the application is killed before the file cleanup runs).
+	//
+	// If your bucket directory is on a different mount than os.TempDir, you will
+	// need to set this to true, as os.Rename will fail across mount points.
 	NoTempDir bool
 
 	// Refers to the strategy for how to deal with metadata (such as blob.Attributes).
@@ -841,12 +849,15 @@ func isTempFile(path string) bool {
 	return true
 }
 
-// createTemp creates a temporary file next to path, inside the bucket
-// root, and returns it along with its root-relative name. A custom
-// implementation is used rather than os.CreateTemp, which sets the
-// permissions of the tempfile to 0600 rather than 0666, making it
-// inconsistent with the directories and attribute files.
-func createTemp(root *os.Root, path string) (*os.File, string, error) {
+// createTemp creates a writer's temporary file for path (root-relative) and
+// returns it along with its name. With noTempDir, the file is created next
+// to the final file, inside the bucket root, and the returned name is
+// root-relative; otherwise it is created in os.TempDir and the returned
+// name is absolute. A custom implementation is used rather than
+// os.CreateTemp, which sets the permissions of the tempfile to 0600 rather
+// than 0666, making it inconsistent with the directories and attribute
+// files.
+func (b *bucket) createTemp(path string) (*os.File, string, error) {
 	try := 0
 	for {
 		// Append the current time with nanosecond precision and .tmp to
@@ -855,8 +866,17 @@ func createTemp(root *os.Root, path string) (*os.File, string, error) {
 		// unlikely. Using the full time lowers the chance of a collision
 		// with a file using a similar pattern, but has undefined
 		// behavior after the year 2262.
-		name := path + "." + strconv.FormatInt(time.Now().UnixNano(), 16) + ".tmp"
-		f, err := root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		stamp := "." + strconv.FormatInt(time.Now().UnixNano(), 16) + ".tmp"
+		var f *os.File
+		var name string
+		var err error
+		if b.opts.NoTempDir {
+			name = path + stamp
+			f, err = b.root.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		} else {
+			name = filepath.Join(os.TempDir(), filepath.Base(path)+stamp)
+			f, err = os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o666)
+		}
 		if os.IsExist(err) {
 			if try++; try < 10000 {
 				continue
@@ -865,6 +885,32 @@ func createTemp(root *os.Root, path string) (*os.File, string, error) {
 		}
 		return f, name, err
 	}
+}
+
+// removeTemp deletes a temporary file created by createTemp.
+func (b *bucket) removeTemp(tempPath string) {
+	if b.opts.NoTempDir {
+		_ = b.root.Remove(tempPath)
+	} else {
+		_ = os.Remove(tempPath)
+	}
+}
+
+// renameTemp moves a temporary file created by createTemp to path
+// (root-relative). Next-to temporary files are renamed through the bucket
+// root; os.TempDir files are renamed with os.Rename after checking that
+// path's parent directory still resolves inside the bucket, so a symlinked
+// parent cannot redirect the write outside it.
+func (b *bucket) renameTemp(tempPath, path string) error {
+	if b.opts.NoTempDir {
+		return b.root.Rename(tempPath, path)
+	}
+	if dir := filepath.Dir(path); dir != "." {
+		if _, err := b.root.Stat(dir); err != nil {
+			return err
+		}
+	}
+	return os.Rename(tempPath, filepath.Join(b.dir, path))
 }
 
 // NewTypedWriter implements driver.NewTypedWriter.
@@ -878,7 +924,7 @@ func (b *bucket) NewTypedWriter(ctx context.Context, key, contentType string, op
 			return nil, b.fullPathErr(err)
 		}
 	}
-	f, tempPath, err := createTemp(b.root, path)
+	f, tempPath, err := b.createTemp(path)
 	if err != nil {
 		return nil, b.fullPathErr(err)
 	}
@@ -892,7 +938,7 @@ func (b *bucket) NewTypedWriter(ctx context.Context, key, contentType string, op
 			return true
 		}); err != nil {
 			_ = f.Close()
-			_ = b.root.Remove(tempPath)
+			b.removeTemp(tempPath)
 			return nil, err
 		}
 	}
@@ -971,7 +1017,7 @@ func (w *writerWithSidecar) Close() error {
 	// Always delete the temp file. On success, it will have been renamed so
 	// the Remove will fail.
 	defer func() {
-		_ = w.b.root.Remove(w.tempPath)
+		w.b.removeTemp(w.tempPath)
 	}()
 
 	// Check if the write was cancelled.
@@ -998,7 +1044,7 @@ func (w *writerWithSidecar) Close() error {
 		return w.b.fullPathErr(err)
 	}
 	// Rename the temp file to path.
-	if err := w.b.root.Rename(w.tempPath, w.path); err != nil {
+	if err := w.b.renameTemp(w.tempPath, w.path); err != nil {
 		// Put the old attributes back for the existing blob. They aren't valid if
 		// there were none, or if another writer was just replacing them.
 		if !json.Valid(oldAttrs) || writeAttrsFile(w.b.root, w.path, oldAttrs) != nil {
@@ -1034,7 +1080,7 @@ func (w *writer) Close() error {
 	}
 	// Always delete the temp file. On success, it will have been renamed so
 	// the Remove will fail.
-	defer func() { _ = w.b.root.Remove(w.tempPath) }()
+	defer func() { w.b.removeTemp(w.tempPath) }()
 
 	// Check if the write was cancelled.
 	if err := w.ctx.Err(); err != nil {
@@ -1053,7 +1099,7 @@ func (w *writer) Close() error {
 	}
 
 	// Rename the temp file to path.
-	if err := w.b.root.Rename(w.tempPath, w.path); err != nil {
+	if err := w.b.renameTemp(w.tempPath, w.path); err != nil {
 		return w.b.fullPathErr(err)
 	}
 	return nil
