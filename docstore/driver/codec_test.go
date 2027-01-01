@@ -15,11 +15,15 @@
 package driver
 
 import (
+	"bytes"
 	"encoding"
 	"errors"
 	"fmt"
 	"math"
+	"math/big"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -204,6 +208,117 @@ func TestEncode(t *testing.T) {
 		got := enc.val
 		if diff := cmp.Diff(got, test.want); diff != "" {
 			t.Errorf("%#v (got=-, want=+):\n%s", test.in, diff)
+		}
+	}
+}
+
+// marshalOnly has no UnmarshalText, so it is decoded as a struct.
+type marshalOnly struct{ X int }
+
+func (*marshalOnly) MarshalText() ([]byte, error) { panic("should never be called") }
+
+// ptrString and ptrBytes are stored in lower case.
+type ptrString string
+
+func (s *ptrString) MarshalText() ([]byte, error) { return []byte(strings.ToLower(string(*s))), nil }
+func (s *ptrString) UnmarshalText(b []byte) error {
+	*s = ptrString(strings.ToUpper(string(b)))
+	return nil
+}
+
+type ptrBytes []byte
+
+func (p *ptrBytes) MarshalBinary() ([]byte, error) { return bytes.ToLower(*p), nil }
+func (p *ptrBytes) UnmarshalBinary(b []byte) error { *p = bytes.ToUpper(b); return nil }
+
+func TestEncodePointerReceivers(t *testing.T) {
+	type doc struct {
+		Text    big.Int // *big.Int implements encoding.TextMarshaler
+		Binary  url.URL // *url.URL implements encoding.BinaryMarshaler
+		String  ptrString
+		Bytes   ptrBytes
+		List    []big.Int
+		Map     map[string]big.Int
+		Marshal marshalOnly
+	}
+	n := *big.NewInt(1234)
+	in := &doc{
+		Text:    n,
+		Binary:  url.URL{Scheme: "https", Host: "example.com", Path: "/a"},
+		String:  "ABC",
+		Bytes:   ptrBytes("DEF"),
+		List:    []big.Int{n},
+		Map:     map[string]big.Int{"k": n}, // map values aren't addressable
+		Marshal: marshalOnly{X: 1},
+	}
+	want := map[string]any{
+		"Text":    "1234",
+		"Binary":  []byte("https://example.com/a"),
+		"String":  "abc",
+		"Bytes":   []byte("def"),
+		"List":    []any{"1234"},
+		"Map":     map[string]any{"k": "1234"},
+		"Marshal": map[string]any{"X": int64(1)},
+	}
+	// The fields of a struct are addressable only if it is passed by pointer.
+	for _, v := range []any{in, *in} {
+		enc := &testEncoder{}
+		if err := Encode(reflect.ValueOf(v), enc); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(enc.val, want); diff != "" {
+			t.Errorf("%T (got=-, want=+):\n%s", v, diff)
+		}
+		got := &doc{}
+		if err := Decode(reflect.ValueOf(got).Elem(), &testDecoder{enc.val, true}); err != nil {
+			t.Errorf("%T: %v", v, err)
+			continue
+		}
+		if diff := cmp.Diff(got, in, cmp.Comparer(func(x, y big.Int) bool { return x.Cmp(&y) == 0 })); diff != "" {
+			t.Errorf("%T round trip (got=-, want=+):\n%s", v, diff)
+		}
+	}
+}
+
+// A struct that embeds a type gets the marshaler methods of its pointer too, so
+// they encode the whole struct and the other fields are left out.
+func TestEncodeEmbeddedPointerReceivers(t *testing.T) {
+	type link struct {
+		url.URL
+		Note string
+	}
+	in := struct{ Link link }{link{URL: url.URL{Scheme: "https", Host: "example.com"}, Note: "n"}}
+	enc := &testEncoder{}
+	if err := Encode(reflect.ValueOf(in), enc); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"Link": []byte("https://example.com")}
+	if diff := cmp.Diff(enc.val, want); diff != "" {
+		t.Errorf("(got=-, want=+):\n%s", diff)
+	}
+}
+
+// Only a pointer to a generated message implements proto.Message.
+func TestEncodeProtoValue(t *testing.T) {
+	type doc struct{ T tspb.Timestamp }
+	tsb, err := proto.Marshal(&tspb.Timestamp{Seconds: 25, Nanos: 300})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		in, want any
+	}{
+		{&doc{T: tspb.Timestamp{Seconds: 25, Nanos: 300}}, map[string]any{"T": tsb}},
+		// These values aren't addressable.
+		{doc{T: tspb.Timestamp{Seconds: 25, Nanos: 300}}, map[string]any{"T": tsb}},
+		{map[string]tspb.Timestamp{"k": {Seconds: 25, Nanos: 300}}, map[string]any{"k": tsb}},
+	} {
+		enc := &testEncoder{}
+		if err := Encode(reflect.ValueOf(test.in), enc); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(enc.val, test.want); diff != "" {
+			t.Errorf("%T (got=-, want=+):\n%s", test.in, diff)
 		}
 	}
 }

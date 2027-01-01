@@ -110,6 +110,10 @@ type Encoder interface {
 // If the value implements proto.Message, Encode invokes proto.Marshal on it and encodes
 // the resulting byte slice. Here proto is the package "google.golang.org/protobuf/proto".
 //
+// If only a pointer to the value implements encoding.BinaryMarshaler and
+// encoding.BinaryUnmarshaler, or encoding.TextMarshaler and encoding.TextUnmarshaler,
+// Encode encodes the pointer.
+//
 // Not every map key type can be encoded. Only strings, integers (signed or
 // unsigned), and types that implement encoding.TextMarshaler are permitted as map
 // keys. These restrictions match exactly those of the encoding/json package.
@@ -149,7 +153,7 @@ func encode(v reflect.Value, enc Encoder) error {
 		return nil
 	}
 	if reflect.PtrTo(v.Type()).Implements(protoMessageType) {
-		bytes, err := proto.Marshal(v.Addr().Interface().(proto.Message))
+		bytes, err := proto.Marshal(addr(v).Interface().(proto.Message))
 		if err != nil {
 			return err
 		}
@@ -163,6 +167,13 @@ func encode(v reflect.Value, enc Encoder) error {
 		}
 		enc.EncodeString(string(bytes))
 		return nil
+	}
+	// decode uses the unmarshaler methods of a pointer to v, so if the matching
+	// marshaler methods have pointer receivers too, encode must use them. Otherwise
+	// v is encoded by its kind, for example as a struct, which they can't decode.
+	if pt := reflect.PointerTo(v.Type()); (pt.Implements(binaryMarshalerType) && pt.Implements(binaryUnmarshalerType)) ||
+		(pt.Implements(textMarshalerType) && pt.Implements(textUnmarshalerType)) {
+		return encode(addr(v), enc)
 	}
 	switch v.Kind() {
 	case reflect.Bool:
@@ -199,6 +210,16 @@ func encode(v reflect.Value, enc Encoder) error {
 		return gcerr.Newf(gcerr.InvalidArgument, nil, "cannot encode type %s", v.Type())
 	}
 	return nil
+}
+
+// addr returns a pointer to v, or to a copy of v if v isn't addressable, like a map value.
+func addr(v reflect.Value) reflect.Value {
+	if v.CanAddr() {
+		return v.Addr()
+	}
+	p := reflect.New(v.Type())
+	p.Elem().Set(v)
+	return p
 }
 
 // Encode an array or non-nil slice.
