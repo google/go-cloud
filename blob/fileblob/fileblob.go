@@ -830,7 +830,7 @@ func isTempFile(path string) bool {
 		return false
 	}
 	stamp := rest[i+1:]
-	if len(stamp) < 8 {
+	if len(stamp) != 16 {
 		return false
 	}
 	for _, c := range stamp {

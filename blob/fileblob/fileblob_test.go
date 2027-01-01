@@ -1209,6 +1209,11 @@ func TestListSkipsInProgressTempFiles(t *testing.T) {
 	if err := b.WriteAll(ctx, "keep.tmp", []byte("x"), nil); err != nil {
 		t.Fatal(err)
 	}
+	// A name that merely ends in a short hex stamp is a real blob, not a
+	// writer temp file (whose stamp is always 16 hex digits).
+	if err := b.WriteAll(ctx, "backup.20260101.tmp", []byte("x"), nil); err != nil {
+		t.Fatal(err)
+	}
 	w, err := b.NewWriter(ctx, "real/b.txt", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -1230,13 +1235,13 @@ func TestListSkipsInProgressTempFiles(t *testing.T) {
 			keys = append(keys, obj.Key)
 		}
 	}
-	if got := listKeys(); !slices.Equal(got, []string{"keep.tmp"}) {
-		t.Errorf("List during write = %v, want [keep.tmp]", got)
+	if got := listKeys(); !slices.Equal(got, []string{"backup.20260101.tmp", "keep.tmp"}) {
+		t.Errorf("List during write = %v, want [backup.20260101.tmp keep.tmp]", got)
 	}
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := listKeys(); !slices.Equal(got, []string{"keep.tmp", "real/b.txt"}) {
-		t.Errorf("List after write = %v, want [keep.tmp real/b.txt]", got)
+	if got := listKeys(); !slices.Equal(got, []string{"backup.20260101.tmp", "keep.tmp", "real/b.txt"}) {
+		t.Errorf("List after write = %v, want [backup.20260101.tmp keep.tmp real/b.txt]", got)
 	}
 }
