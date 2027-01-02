@@ -199,7 +199,7 @@ type Subscription interface {
 	SendNacks(ctx context.Context, ackIDs []AckID) error
 
 	// IsRetryable should report whether err can be retried.
-	// err will always be a non-nil error returned from ReceiveBatch or SendAcks.
+	// err will always be a non-nil error returned from ReceiveBatch, SendAcks or SendNacks.
 	IsRetryable(err error) bool
 
 	// As converts i to driver-specific types.
@@ -212,6 +212,9 @@ type Subscription interface {
 
 	// ErrorCode should return a code that describes the error, which was returned by
 	// one of the other methods in this interface.
+	// SendAcks and SendNacks are not retried for a driver-reported
+	// DeadlineExceeded. After retries, the concrete API relies on redelivery
+	// for DeadlineExceeded, ResourceExhausted and Unavailable.
 	ErrorCode(error) gcerrors.ErrorCode
 
 	// Close cleans up any resources used by the Topic. Once Close is called,
