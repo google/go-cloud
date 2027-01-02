@@ -81,8 +81,11 @@ func readAttrsFile(root *os.Root, path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
-	return io.ReadAll(f)
+	data, err := io.ReadAll(f)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return data, err
 }
 
 // writeAttrsFile replaces the raw contents of the "path.attrs" file.
