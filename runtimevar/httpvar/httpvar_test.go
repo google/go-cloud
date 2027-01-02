@@ -131,6 +131,39 @@ func (verifyAs) ErrorCheck(v *runtimevar.Variable, err error) error {
 
 // httpvar-specific tests.
 
+func TestEmptyValueAfterError(t *testing.T) {
+	ctx := context.Background()
+	h, err := newHarness(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	w, err := h.MakeWatcher(ctx, "empty", runtimevar.StringDecoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := w.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	state, _ := w.WatchVariable(ctx, nil)
+	if _, err := state.Value(); err == nil {
+		t.Fatal("got nil error, want an error for a variable that doesn't exist")
+	}
+	if err := h.CreateVariable(ctx, "empty", nil); err != nil {
+		t.Fatal(err)
+	}
+	state, _ = w.WatchVariable(ctx, state)
+	if state == nil {
+		t.Fatal("got nil state, want a non-nil state with an empty value")
+	}
+	if got, err := state.Value(); err != nil || got != "" {
+		t.Errorf("got %v, %v, want an empty string", got, err)
+	}
+}
+
 func TestOpenVariable(t *testing.T) {
 	tests := []struct {
 		URL     string
