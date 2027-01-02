@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -573,6 +574,18 @@ func InMemorySortFallback(createDocument func() any) FallbackFunc {
 		offset, limit := q.Offset, q.Limit
 		q.Offset, q.Limit = 0, 0
 		defer func() { q.Offset, q.Limit = offset, limit }()
+		// Sorting needs the OrderBy field even if the query doesn't select it.
+		// Leave it out of the results in that case.
+		var skipField string
+		fps := q.FieldPaths
+		selected := slices.ContainsFunc(fps, func(fp []string) bool {
+			return driver.FieldPathEqualsField(fp, orderByField)
+		})
+		if len(fps) > 0 && !selected {
+			skipField = orderByField
+			q.FieldPaths = append(fps, []string{orderByField})
+			defer func() { q.FieldPaths = fps }()
+		}
 		iter, err := run(ctx, q)
 		if err != nil {
 			return nil, err
@@ -613,7 +626,7 @@ func InMemorySortFallback(createDocument func() any) FallbackFunc {
 		if limit > 0 && limit < len(docs) {
 			docs = docs[:limit]
 		}
-		return &sliceIterator{docs: docs}, nil
+		return &sliceIterator{docs: docs, skipField: skipField}, nil
 	}
 }
 
@@ -681,8 +694,9 @@ func compare(v1, v2 any) int {
 }
 
 type sliceIterator struct {
-	docs []driver.Document
-	next int
+	docs      []driver.Document
+	next      int
+	skipField string // top-level field to leave out of the results, if not empty
 }
 
 func (it *sliceIterator) Next(ctx context.Context, doc driver.Document) error {
@@ -690,12 +704,15 @@ func (it *sliceIterator) Next(ctx context.Context, doc driver.Document) error {
 		return io.EOF
 	}
 	it.next++
-	return copyTopLevel(doc, it.docs[it.next-1])
+	return copyTopLevel(doc, it.docs[it.next-1], it.skipField)
 }
 
-// Copy the top-level fields of src into dest.
-func copyTopLevel(dest, src driver.Document) error {
+// Copy the top-level fields of src into dest, except for skipField.
+func copyTopLevel(dest, src driver.Document, skipField string) error {
 	for _, f := range src.FieldNames() {
+		if f == skipField {
+			continue
+		}
 		v, err := src.GetField(f)
 		if err != nil {
 			return err
