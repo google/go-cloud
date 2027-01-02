@@ -353,6 +353,7 @@ func TestReceiveRetriesTransientPullErrors(t *testing.T) {
 		wantRetry bool
 	}{
 		{"throttled", status.Error(codes.ResourceExhausted, "throttled"), true},
+		{"unavailable", status.Error(codes.Unavailable, "unavailable"), true},
 		{"SDK timeout", context.DeadlineExceeded, true},
 		{"permission denied", status.Error(codes.PermissionDenied, "denied"), false},
 	} {

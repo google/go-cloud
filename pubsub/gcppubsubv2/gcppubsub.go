@@ -643,9 +643,14 @@ func (s *subscription) SendNacks(ctx context.Context, ids []driver.AckID) error 
 
 // IsRetryable implements driver.Subscription.IsRetryable.
 func (s *subscription) IsRetryable(err error) bool {
-	// The client mostly handles retries, but does not
-	// include DeadlineExceeded for some reason.
-	return s.ErrorCode(err) == gcerrors.DeadlineExceeded
+	// The client mostly handles retries, but a transient error that escapes
+	// the SDK must not permanently stop the subscription.
+	switch s.ErrorCode(err) {
+	case gcerrors.DeadlineExceeded, gcerrors.ResourceExhausted, gcerrors.Unavailable:
+		return true
+	default:
+		return false
+	}
 }
 
 // As implements driver.Subscription.As.
