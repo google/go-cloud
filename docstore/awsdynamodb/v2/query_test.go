@@ -597,7 +597,7 @@ func TestCopyTopLevel(t *testing.T) {
 	} {
 		dest := drivertest.MustDocument(test.dest)
 		src := drivertest.MustDocument(test.src)
-		if err := copyTopLevel(dest, src); err != nil {
+		if err := copyTopLevel(dest, src, ""); err != nil {
 			t.Fatalf("src=%+v: %v", test.src, err)
 		}
 		if !cmp.Equal(test.dest, test.want) {
@@ -797,5 +797,89 @@ func TestInMemorySortFallbackOffsetLimit(t *testing.T) {
 		if q.Offset != test.offset || q.Limit != test.limit {
 			t.Errorf("asc=%t offset=%d limit=%d: query changed to offset=%d limit=%d", test.asc, test.offset, test.limit, q.Offset, q.Limit)
 		}
+	}
+}
+
+func TestInMemorySortFallbackFieldPaths(t *testing.T) {
+	type player struct {
+		Name  string
+		Score int
+	}
+
+	ctx := context.Background()
+	// run returns the documents in scan order, with only the fields in FieldPaths.
+	run := func(_ context.Context, q *driver.Query) (driver.DocumentIterator, error) {
+		var docs []driver.Document
+		for _, p := range []map[string]any{
+			{"Name": "Ann", "Score": 3},
+			{"Name": "Bob", "Score": 1},
+			{"Name": "Cat", "Score": 2},
+		} {
+			m := map[string]any{}
+			for _, fp := range q.FieldPaths {
+				m[fp[0]] = p[fp[0]]
+			}
+			docs = append(docs, drivertest.MustDocument(m))
+		}
+		return &sliceIterator{docs: docs}, nil
+	}
+	newMap := func() any { return map[string]any{} }
+	newStruct := func() any { return &player{} }
+	for _, test := range []struct {
+		name   string
+		create func() any
+		fps    [][]string
+		want   []any
+	}{
+		{
+			name:   "map without OrderBy field",
+			create: newMap,
+			fps:    [][]string{{"Name"}},
+			want:   []any{map[string]any{"Name": "Bob"}, map[string]any{"Name": "Cat"}},
+		},
+		{
+			name:   "map with OrderBy field",
+			create: newMap,
+			fps:    [][]string{{"Name"}, {"Score"}},
+			want:   []any{map[string]any{"Name": "Bob", "Score": 1}, map[string]any{"Name": "Cat", "Score": 2}},
+		},
+		{
+			name:   "struct without OrderBy field",
+			create: newStruct,
+			fps:    [][]string{{"Name"}},
+			want:   []any{&player{Name: "Bob"}, &player{Name: "Cat"}},
+		},
+		{
+			name:   "struct with OrderBy field",
+			create: newStruct,
+			fps:    [][]string{{"Name"}, {"Score"}},
+			want:   []any{&player{Name: "Bob", Score: 1}, &player{Name: "Cat", Score: 2}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			q := &driver.Query{FieldPaths: test.fps, OrderByField: "Score", OrderAscending: true, Limit: 2}
+			iter, err := InMemorySortFallback(test.create)(ctx, q, run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []any
+			for {
+				d := test.create()
+				err := iter.Next(ctx, drivertest.MustDocument(d))
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				got = append(got, d)
+			}
+			if diff := cmp.Diff(got, test.want); diff != "" {
+				t.Error(diff)
+			}
+			if !cmp.Equal(q.FieldPaths, test.fps) {
+				t.Errorf("query changed to FieldPaths=%v, want %v", q.FieldPaths, test.fps)
+			}
+		})
 	}
 }
