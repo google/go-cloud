@@ -21,8 +21,7 @@
 // your base bucket path, the `os.Rename` will fail with `invalid cross-device link`.
 // To avoid this, either configure the temp dir to use by setting the environment
 // variable `TMPDIR`, or set `Options.NoTempDir` to `true` (fileblob will create
-// the temporary files next to the actual files instead of in a temporary directory;
-// in-progress temporary files are not returned by List).
+// the temporary files next to the actual files instead of in a temporary directory).
 //
 // All operations on bucket paths go through an os.Root for the bucket
 // directory, so symlinks inside the bucket cannot escape it. A symlink whose
