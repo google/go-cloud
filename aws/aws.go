@@ -17,7 +17,9 @@ package aws // import "gocloud.dev/aws"
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -26,6 +28,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/ratelimit"
 	"github.com/aws/aws-sdk-go-v2/aws/retry"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/credentials/stscreds"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
@@ -62,6 +65,24 @@ func parseResponseChecksumValidation(value string) (aws.ResponseChecksumValidati
 	}
 }
 
+// parseProxyURL parses the value of the "proxy" query parameter. Its errors do
+// not include the value, because a proxy URL can hold a user name and password.
+func parseProxyURL(value string) (*url.URL, error) {
+	u, err := url.Parse(value)
+	if err != nil {
+		return nil, errors.New(`invalid value for "proxy": not a valid URL`)
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return nil, errors.New(`invalid value for "proxy": scheme must be http, https, socks5 or socks5h`)
+	}
+	if u.Host == "" {
+		return nil, errors.New(`invalid value for "proxy": missing host`)
+	}
+	return u, nil
+}
+
 // NewDefaultV2Config returns an aws.Config for AWS SDK v2, using the default options.
 func NewDefaultV2Config(ctx context.Context) (aws.Config, error) {
 	return config.LoadDefaultConfig(ctx)
@@ -88,6 +109,12 @@ func NewDefaultV2Config(ctx context.Context) (aws.Config, error) {
 //   - web_identity_token_file: Path to an OIDC token file; assumes the role with web identity.
 //   - endpoint: The AWS service endpoint to send HTTP request.
 //   - hostname_immutable: Make the hostname immutable, only works if endpoint is also set.
+//   - proxy: The URL of a proxy to send all requests through, including the STS
+//     requests made for role, e.g. "http://proxy.example.com:8080". The scheme
+//     must be http, https, socks5 or socks5h. When set, the HTTP_PROXY,
+//     HTTPS_PROXY and NO_PROXY environment variables are ignored. URLs can
+//     appear in errors and logs, so use HTTPS_PROXY for a proxy that needs a
+//     password.
 //   - dualstack: A value of "true" enables dual stack (IPv4 and IPv6) endpoints.
 //   - fips: A value of "true" enables the use of FIPS endpoints.
 //   - rate_limiter_capacity: A integer value configures the capacity of a token bucket used
@@ -116,6 +143,15 @@ func V2ConfigFromURLParams(ctx context.Context, q url.Values) (aws.Config, error
 			opts = append(opts, config.WithRegion(value))
 		case "endpoint":
 			endpoint = value
+		case "proxy":
+			proxyURL, err := parseProxyURL(value)
+			if err != nil {
+				return aws.Config{}, err
+			}
+			// opts is also used for the STS client when assuming a role.
+			opts = append(opts, config.WithHTTPClient(awshttp.NewBuildableClient().WithTransportOptions(func(t *http.Transport) {
+				t.Proxy = http.ProxyURL(proxyURL)
+			})))
 		case "profile":
 			opts = append(opts, config.WithSharedConfigProfile(value))
 		case "dualstack":
