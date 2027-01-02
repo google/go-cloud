@@ -989,6 +989,69 @@ func TestFailedUploadKeepsBlob(t *testing.T) {
 	}
 }
 
+// TestFailedRenameKeepsAttributes checks that a write that fails to rename its
+// temp file leaves the attributes file as it was.
+func TestFailedRenameKeepsAttributes(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	b, err := OpenBucket(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, b)
+	const content = "hello world"
+	for _, key := range []string{"key", "sub/key"} {
+		if err := b.WriteAll(ctx, key, []byte(content), &blob.WriterOptions{
+			ContentType: "text/html",
+			Metadata:    map[string]string{"md": "a"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Make the rename fail. On Windows, a file can't be replaced while it is
+	// open. On other systems, the temp file can be removed while it is open.
+	r, err := b.NewReader(ctx, "key", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, r)
+	err = b.WriteAll(ctx, "key", []byte("goodbye world"), &blob.WriterOptions{
+		ContentType: "text/plain",
+		BeforeWrite: func(as func(any) bool) error {
+			var f *os.File
+			if !as(&f) {
+				t.Fatal("BeforeWrite.As failed")
+			}
+			_ = os.Remove(f.Name())
+			return nil
+		},
+	})
+	var linkErr *os.LinkError
+	if !errors.As(err, &linkErr) {
+		t.Fatalf("got error %v, want the rename to fail", err)
+	}
+	if got, err := b.ReadAll(ctx, "key"); err != nil || string(got) != content {
+		t.Errorf("after the failed write, got %q, %v; want %q", got, err, content)
+	}
+	attrs, err := b.Attributes(ctx, "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs.ContentType != "text/html" || attrs.Metadata["md"] != "a" {
+		t.Errorf("after the failed write, got content type %q and metadata %v, want them unchanged", attrs.ContentType, attrs.Metadata)
+	}
+
+	// A blob can't replace a directory. The failed write of a new blob
+	// shouldn't leave an attributes file behind.
+	if err := b.WriteAll(ctx, "sub", []byte(content), nil); err == nil {
+		t.Error("got nil, want an error from writing to a directory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "sub"+attrsExt)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("got %v from Stat of the attributes file, want ErrNotExist", err)
+	}
+}
+
 // TestListPrefixOfEscapedKeys checks that List finds keys whose file name
 // differs from the key because of escaping, for every possible Prefix.
 func TestListPrefixOfEscapedKeys(t *testing.T) {

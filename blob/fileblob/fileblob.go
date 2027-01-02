@@ -68,6 +68,7 @@ import (
 	"crypto/md5"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash"
@@ -939,6 +940,8 @@ func (w *writerWithSidecar) Close() error {
 			return gcerr.New(gcerrors.FailedPrecondition, fmt.Errorf("blob %q already exists", w.path), 1, "fileblob: IfNotExist precondition failed")
 		}
 	}
+	// Remember the current attributes file, in case the Rename below fails.
+	oldAttrs, _ := os.ReadFile(w.path + attrsExt)
 	// Write the attributes file.
 	md5sum := w.md5hash.Sum(nil)
 	w.attrs.MD5 = md5sum
@@ -947,7 +950,11 @@ func (w *writerWithSidecar) Close() error {
 	}
 	// Rename the temp file to path.
 	if err := os.Rename(w.f.Name(), w.path); err != nil {
-		_ = os.Remove(w.path + attrsExt)
+		// Put the old attributes back for the existing blob. They aren't valid if
+		// there were none, or if another writer was just replacing them.
+		if !json.Valid(oldAttrs) || os.WriteFile(w.path+attrsExt, oldAttrs, 0o666) != nil {
+			_ = os.Remove(w.path + attrsExt)
+		}
 		return err
 	}
 	return nil
