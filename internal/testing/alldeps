@@ -1,3 +1,4 @@
+buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go
 cel.dev/expr
 cloud.google.com/go
 cloud.google.com/go/auth
@@ -64,7 +65,7 @@ github.com/aws/aws-sdk-go-v2/service/sts
 github.com/aws/smithy-go
 github.com/beorn7/perks
 github.com/cenkalti/backoff/v4
-github.com/cenkalti/backoff/v5
+github.com/cenkalti/backoff/v7
 github.com/cespare/xxhash/v2
 github.com/cncf/xds/go
 github.com/coreos/go-semver
@@ -108,13 +109,13 @@ github.com/hashicorp/go-sockaddr
 github.com/hashicorp/go-uuid
 github.com/hashicorp/hcl
 github.com/hashicorp/vault/api
+github.com/jackc/pgx/v5
 github.com/jcmturner/aescts/v2
 github.com/jcmturner/dnsutils/v2
 github.com/jcmturner/gofork
 github.com/jcmturner/gokrb5/v8
 github.com/jcmturner/rpc/v2
 github.com/klauspost/compress
-github.com/klauspost/cpuid/v2
 github.com/kylelemons/godebug
 github.com/lib/pq
 github.com/mitchellh/mapstructure
@@ -123,6 +124,7 @@ github.com/munnerz/goautoneg
 github.com/nats-io/nats.go
 github.com/nats-io/nkeys
 github.com/nats-io/nuid
+github.com/pandatix/go-abnf
 github.com/pierrec/lz4/v4
 github.com/pkg/browser
 github.com/prometheus/client_golang
@@ -174,6 +176,7 @@ go.opentelemetry.io/otel/sdk/log
 go.opentelemetry.io/otel/sdk/metric
 go.opentelemetry.io/otel/trace
 go.opentelemetry.io/proto/otlp
+go.opentelemetry.io/proto/slim/otlp
 go.uber.org/multierr
 go.uber.org/zap
 gocloud.dev
