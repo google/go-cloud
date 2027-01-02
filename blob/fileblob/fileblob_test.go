@@ -477,9 +477,10 @@ func (v verifyAs) ErrorCheck(b *blob.Bucket, err error) error {
 	if !errors.As(err, &perr) {
 		return errors.New("want errors.As to succeed for PathError")
 	}
-	wantSuffix := filepath.Join("go-cloud-fileblob", v.prefix, "key-does-not-exist")
-	if got := perr.Path; !strings.HasSuffix(got, wantSuffix) {
-		return fmt.Errorf("got path %q, want suffix %q", got, wantSuffix)
+	// Errors from os.Root carry the root-relative path.
+	want := filepath.Join(v.prefix, "key-does-not-exist")
+	if got := perr.Path; got != want {
+		return fmt.Errorf("got path %q, want %q", got, want)
 	}
 	return nil
 }
@@ -540,7 +541,7 @@ func TestOpenBucketFromURL(t *testing.T) {
 		// Another invalid dir_file_mode.
 		{"file://" + dirpath + "subdir?dir_file_mode=-1", "myfile.txt", true, false, ""},
 		// Valid dir_file_mode.
-		{"file://" + dirpath + "subdir3?dir_file_mode=666&create_dir=true", "filenotfound.txt", false, true, ""},
+		{"file://" + dirpath + "subdir3?dir_file_mode=0666&create_dir=true", "filenotfound.txt", false, true, ""},
 		// Invalid query parameter.
 		{"file://" + dirpath + "?param=value", "myfile.txt", true, false, ""},
 		// Unrecognized value for parameter "metadata".
@@ -1108,5 +1109,90 @@ func TestListPrefixOfEscapedKeys(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestSymlinkEscapingBucketRoot(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	bucketDir := filepath.Join(dir, "bucket")
+	outside := filepath.Join(dir, "outside")
+	if err := os.MkdirAll(bucketDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(bucketDir, "linkdir")); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(bucketDir, "linkfile")); err != nil {
+		t.Fatal(err)
+	}
+	realDir := filepath.Join(bucketDir, "realdir")
+	if err := os.MkdirAll(realDir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(realDir, "ok.txt"), []byte("ok"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	// A relative symlink that resolves inside the bucket keeps working.
+	if err := os.Symlink("realdir", filepath.Join(bucketDir, "insidelink")); err != nil {
+		t.Fatal(err)
+	}
+	// An absolute symlink is rejected by os.Root even when it points back
+	// inside the bucket; the package doc says so.
+	if err := os.Symlink(realDir, filepath.Join(bucketDir, "absinsidelink")); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenBucket(bucketDir, &Options{NoTempDir: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = b.Close() }()
+	for _, key := range []string{"linkdir/secret.txt", "linkfile"} {
+		if _, err := b.ReadAll(ctx, key); err == nil {
+			t.Errorf("ReadAll(%q) succeeded, want error", key)
+		}
+		if _, err := b.Attributes(ctx, key); err == nil {
+			t.Errorf("Attributes(%q) succeeded, want error", key)
+		}
+	}
+	if err := b.WriteAll(ctx, "linkdir/new.txt", []byte("x"), nil); err == nil {
+		t.Error("WriteAll through linkdir succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "new.txt")); !os.IsNotExist(err) {
+		t.Error("outside file was created")
+	}
+	if err := b.Delete(ctx, "linkdir/secret.txt"); err == nil {
+		t.Error("Delete through linkdir succeeded")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "secret.txt")); err != nil {
+		t.Error("outside file was deleted")
+	}
+	got, err := b.ReadAll(ctx, "insidelink/ok.txt")
+	if err != nil || string(got) != "ok" {
+		t.Errorf("inside symlink read = %q, %v", got, err)
+	}
+	if _, err := b.ReadAll(ctx, "absinsidelink/ok.txt"); err == nil {
+		t.Error("ReadAll through absolute inside symlink succeeded, want error")
+	}
+	// Listing must not expose the outside file through the link.
+	iter := b.List(&blob.ListOptions{Prefix: "linkdir/"})
+	for {
+		obj, err := iter.Next(ctx)
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatalf("List: %v", err)
+		}
+		t.Errorf("List exposed %q through escaping symlink", obj.Key)
+	}
+	if err := b.WriteAll(ctx, "a/b/c.txt", []byte("hi"), nil); err != nil {
+		t.Errorf("nested write: %v", err)
 	}
 }
