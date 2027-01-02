@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"gocloud.dev/gcerrors"
+	"gocloud.dev/internal/gcerr"
 
 	"gocloud.dev/docstore/driver"
 )
@@ -199,6 +200,10 @@ func (d decoder) DecodeMap(f func(key string, d2 driver.Decoder, _ bool) bool) {
 }
 
 func (d decoder) AsSpecial(v reflect.Value) (bool, any, error) {
+	if d.val == nil {
+		// The types that can hold a null were handled before this call.
+		return true, nil, gcerr.Newf(gcerr.InvalidArgument, nil, "cannot set type %s to %v", v.Type(), d)
+	}
 	if v.Type() == typeOfGoTime {
 		return true, d.val, nil
 	}
