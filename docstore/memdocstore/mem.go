@@ -601,21 +601,24 @@ func (c *collection) checkRevision(arg driver.Document, current storedDoc) error
 }
 
 // getAtFieldPath gets the value of m at fp. It returns an error if fp is invalid.
+// If the field is present with a null value, it returns (nil, nil). If the field is
+// missing, it returns a NotFound error.
 // If nested is true compare against all elements of a slice, see AllowNestedSliceQueries
 // (see getParentMap).
 func getAtFieldPath(m map[string]any, fp []string, nested bool) (result any, err error) {
-	var get func(m any, name string) any
-	get = func(m any, name string) any {
+	var get func(m any, name string) (any, bool)
+	get = func(m any, name string) (any, bool) {
 		switch m := m.(type) {
 		case map[string]any:
-			return m[name]
+			value, ok := m[name]
+			return value, ok
 		case []any:
 			if !nested {
-				return nil
+				return nil, false
 			}
 			var result []any
 			for _, e := range m {
-				next := get(e, name)
+				next, _ := get(e, name)
 				// Flatten values collected from nested slices along the field path.
 				sliced, ok := next.([]any)
 				if ok {
@@ -624,14 +627,14 @@ func getAtFieldPath(m map[string]any, fp []string, nested bool) (result any, err
 					result = append(result, next)
 				}
 			}
-			return result
+			return result, true
 		}
-		return nil
+		return nil, false
 	}
 	result = m
 	for _, k := range fp {
-		next := get(result, k)
-		if next == nil {
+		next, ok := get(result, k)
+		if !ok {
 			return nil, gcerr.Newf(gcerr.NotFound, nil, "field %s not found", strings.Join(fp, "."))
 		}
 		result = next

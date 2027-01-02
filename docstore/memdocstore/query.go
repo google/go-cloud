@@ -92,8 +92,8 @@ func filtersMatch(fs []driver.Filter, doc storedDoc, nested bool) bool {
 
 func filterMatches(f driver.Filter, doc storedDoc, nested bool) bool {
 	docval, err := getAtFieldPath(doc, f.FieldPath, nested)
-	// missing or bad field path => no match
-	if err != nil {
+	// Missing or null fields do not match.
+	if err != nil || docval == nil {
 		return false
 	}
 	c, ok := compare(docval, f.Value, f.Op)

@@ -997,6 +997,127 @@ func TestQueryConcurrentWithUpdate(t *testing.T) {
 	}
 }
 
+func TestProjectedNullFields(t *testing.T) {
+	ctx := context.Background()
+	coll, err := OpenCollection(drivertest.KeyField, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+
+	stored := docmap{
+		drivertest.KeyField: "k",
+		"status":            nil,
+		"details":           docmap{"note": nil, "label": "active", "hidden": true},
+		"archived":          nil,
+	}
+	if err := coll.Put(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	paths := []docstore.FieldPath{"status", "details.note", "details.label", "details.missing", "archived.reason"}
+	want := docmap{
+		drivertest.KeyField: "k",
+		"status":            nil,
+		"details":           docmap{"note": nil, "label": "active"},
+	}
+
+	t.Run("FullGet", func(t *testing.T) {
+		got := docmap{drivertest.KeyField: "k"}
+		if err := coll.Get(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(stored, got); diff != "" {
+			t.Errorf("Get() without projection mismatch (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("Get", func(t *testing.T) {
+		got := docmap{drivertest.KeyField: "k"}
+		if err := coll.Get(ctx, got, paths...); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("Get() mismatch (-want +got):\n%s", diff)
+		}
+	})
+	t.Run("Query", func(t *testing.T) {
+		iter := coll.Query().Get(ctx, paths...)
+		defer iter.Stop()
+		got := docmap{}
+		if err := iter.Next(ctx, got); err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("Query().Get() mismatch (-want +got):\n%s", diff)
+		}
+		if err := iter.Next(ctx, docmap{}); err != io.EOF {
+			t.Errorf("Next() = %v, want EOF", err)
+		}
+	})
+	t.Run("NotInFilter", func(t *testing.T) {
+		iter := coll.Query().Where("status", "not-in", []string{"closed"}).Get(ctx)
+		defer iter.Stop()
+		if err := iter.Next(ctx, docmap{}); err != io.EOF {
+			t.Errorf("Next() with not-in filter on null field = %v, want EOF", err)
+		}
+	})
+}
+
+func TestNullIntoNonNullableField(t *testing.T) {
+	// A null can't be stored in a time.Time or a struct. Decoding it must
+	// return an error, not panic.
+	type inner struct{ Name string }
+	type timeDoc struct {
+		ID    string
+		Value time.Time
+	}
+	type structDoc struct {
+		ID    string
+		Value inner
+	}
+
+	ctx := context.Background()
+	coll, err := OpenCollection("ID", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeWithErrorCheck(t, coll)
+
+	if err := coll.Put(ctx, docmap{"ID": "k", "Value": nil}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name   string
+		newDoc func() docstore.Document
+	}{
+		{"Time", func() docstore.Document { return &timeDoc{ID: "k"} }},
+		{"Struct", func() docstore.Document { return &structDoc{ID: "k"} }},
+	} {
+		for _, read := range []struct {
+			name  string
+			paths []docstore.FieldPath
+		}{
+			{"Full", nil},
+			{"Projected", []docstore.FieldPath{"Value"}},
+		} {
+			t.Run(test.name+"/"+read.name+"/Get", func(t *testing.T) {
+				err := coll.Get(ctx, test.newDoc(), read.paths...)
+				if c := gcerrors.Code(err); c != gcerrors.InvalidArgument {
+					t.Errorf("Get() = %v, want InvalidArgument", err)
+				}
+			})
+			t.Run(test.name+"/"+read.name+"/Query", func(t *testing.T) {
+				iter := coll.Query().Get(ctx, read.paths...)
+				defer iter.Stop()
+				err := iter.Next(ctx, test.newDoc())
+				if c := gcerrors.Code(err); c != gcerrors.InvalidArgument {
+					t.Errorf("Next() = %v, want InvalidArgument", err)
+				}
+			})
+		}
+	}
+}
+
 func TestGetResultConcurrentWithUpdate(t *testing.T) {
 	// A nested map returned by Get must not be the stored map that a
 	// concurrent Update changes in place. Run with -race.
